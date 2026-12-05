@@ -1,5 +1,6 @@
 import type { TransactionSql } from "postgres";
 import { db } from "../../db/client.ts";
+import { coveredEventsCondition, lockEventScope } from "./scope.ts";
 
 /** A Ticket Type as returned by the API. `remaining` is quantity − sold − held. */
 export type TicketType = {
@@ -88,16 +89,21 @@ export async function getTicketType(
 }
 
 /**
- * Locks the org's Event against cancellation and publishing (FOR SHARE, so ticket type
- * changes don't block each other) and returns its status, or null if it isn't in the org.
+ * Locks the org's Event against cancellation, publishing and moves (FOR SHARE, so ticket
+ * type changes don't block each other) and returns its status, or null if it isn't in the
+ * org or the actor doesn't Cover it. The actor's scope is held by `lockEventScope` first.
  */
 async function lockEventStatus(
   tx: TransactionSql,
   orgId: string,
+  actorId: string,
   eventId: string,
 ): Promise<string | null> {
+  const scope = await lockEventScope(tx, orgId, actorId);
   const [row] = await tx<{ status: string }[]>`
-    SELECT status FROM events WHERE id = ${eventId} AND org_id = ${orgId} FOR SHARE`;
+    SELECT status FROM events
+    WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}
+    FOR SHARE`;
   return row?.status ?? null;
 }
 
@@ -126,11 +132,12 @@ export type CreateTicketTypeResult =
 /** Adds a Ticket Type to an Event that isn't cancelled. */
 export async function createTicketType(
   orgId: string,
+  actorId: string,
   eventId: string,
   input: CreateTicketTypeInput,
 ): Promise<CreateTicketTypeResult> {
   return db().begin(async (tx): Promise<CreateTicketTypeResult> => {
-    const status = await lockEventStatus(tx, orgId, eventId);
+    const status = await lockEventStatus(tx, orgId, actorId, eventId);
     if (!status) return { ok: false, code: "not_found" };
     // 400 before 409: the input is checked before the event's state.
     if (!isSalesWindowValid(input.sales_start, input.sales_end)) {
@@ -165,12 +172,13 @@ export type UpdateTicketTypeResult =
  */
 export async function updateTicketType(
   orgId: string,
+  actorId: string,
   eventId: string,
   ticketTypeId: string,
   input: UpdateTicketTypeInput,
 ): Promise<UpdateTicketTypeResult> {
   return db().begin(async (tx): Promise<UpdateTicketTypeResult> => {
-    const status = await lockEventStatus(tx, orgId, eventId);
+    const status = await lockEventStatus(tx, orgId, actorId, eventId);
     if (!status) return { ok: false, code: "not_found" };
     // Release overdue holds first (ADR 0001), so `held` is the real Hold in the check below.
     // It locks the event's ticket types in id order, this one included.
