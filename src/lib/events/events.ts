@@ -2,6 +2,7 @@ import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 import { toUtc } from "./local-time.ts";
+import { coveredEventsCondition, type EventScope } from "./scope.ts";
 
 export type EventStatus = "draft" | "published" | "cancelled";
 
@@ -109,28 +110,39 @@ export async function createEvent(
   return { ok: true, event: toEvent(row) };
 }
 
-/** A page of an Organization's Events in every status, oldest first. */
+/** A page of an Organization's Events in every status within the scope, oldest first. */
 export async function listOrgEvents(
+  scope: EventScope,
   orgId: string,
   page: PageRequest,
-  scope: string,
+  cursorScope: string,
 ): Promise<Page<Event>> {
   const sql = db();
   const rows = await sql<(EventRow & { sort_us: number })[]>`
     SELECT ${sql(EVENT_COLUMNS)}, ${sortKey(sql)}
     FROM events
-    WHERE org_id = ${orgId} ${afterCursor(sql, page.after)}
+    WHERE org_id = ${orgId} ${coveredEventsCondition(sql, scope)}
+      ${afterCursor(sql, page.after)}
     ORDER BY created_at, id
     LIMIT ${page.limit + 1}`;
-  const built = buildPage(rows, page.limit, scope);
+  const built = buildPage(rows, page.limit, cursorScope);
   return { next_cursor: built.next_cursor, items: built.items.map(toEvent) };
 }
 
-/** An Organization's Event in any status, or null if it doesn't exist in that org. */
-export async function getOrgEvent(orgId: string, eventId: string): Promise<Event | null> {
+/**
+ * An Organization's Event in any status, or null if it isn't in that org or isn't covered
+ * by the caller's scope. The only org event lookup (ADR 0003): routes never query events
+ * by id any other way.
+ */
+export async function findEventInScope(
+  scope: EventScope,
+  orgId: string,
+  eventId: string,
+): Promise<Event | null> {
   const sql = db();
   const [row] = await sql<EventRow[]>`
-    SELECT ${sql(EVENT_COLUMNS)} FROM events WHERE id = ${eventId} AND org_id = ${orgId}`;
+    SELECT ${sql(EVENT_COLUMNS)} FROM events
+    WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(sql, scope)}`;
   return row ? toEvent(row) : null;
 }
 
@@ -180,4 +192,84 @@ export async function updateEvent(
     if (!row) throw new Error("locked event disappeared");
     return { ok: true, event: toEvent(row) };
   });
+}
+
+export type PublishEventResult =
+  | { ok: true; event: Event }
+  | { ok: false; code: "not_found" | "event_cancelled" | "no_ticket_types" };
+
+/**
+ * Publishes a draft Event that has at least one Ticket Type. Publishing a published Event
+ * changes nothing. The row lock keeps it in step with cancellation and ticket type changes.
+ */
+export async function publishEvent(orgId: string, eventId: string): Promise<PublishEventResult> {
+  return db().begin(async (tx): Promise<PublishEventResult> => {
+    const [current] = await tx<EventRow[]>`
+      SELECT ${tx(EVENT_COLUMNS)} FROM events
+      WHERE id = ${eventId} AND org_id = ${orgId}
+      FOR UPDATE`;
+    if (!current) return { ok: false, code: "not_found" };
+    if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
+    if (current.status === "published") return { ok: true, event: toEvent(current) };
+    const [hasTicketTypes] =
+      await tx`SELECT 1 FROM ticket_types WHERE event_id = ${eventId} LIMIT 1`;
+    if (!hasTicketTypes) return { ok: false, code: "no_ticket_types" };
+    const [row] = await tx<EventRow[]>`
+      UPDATE events SET status = 'published', updated_at = now()
+      WHERE id = ${eventId}
+      RETURNING ${tx(EVENT_COLUMNS)}`;
+    if (!row) throw new Error("locked event disappeared");
+    return { ok: true, event: toEvent(row) };
+  });
+}
+
+export type CancelEventResult =
+  { ok: true; event: Event } | { ok: false; code: "not_found" | "event_cancelled" };
+
+/**
+ * Cancels a draft or published Event, permanently. A second cancel is `event_cancelled`.
+ * The conditional update makes concurrent cancels race safely: exactly one wins.
+ * TODO(#14): the cascade (void tickets, refunds, cancel pending orders, clear the waitlist,
+ * `event.cancelled`) joins this transaction once orders, tickets and webhooks exist.
+ */
+export async function cancelEvent(orgId: string, eventId: string): Promise<CancelEventResult> {
+  return db().begin(async (tx): Promise<CancelEventResult> => {
+    const [row] = await tx<EventRow[]>`
+      UPDATE events SET status = 'cancelled', updated_at = now()
+      WHERE id = ${eventId} AND org_id = ${orgId} AND status <> 'cancelled'
+      RETURNING ${tx(EVENT_COLUMNS)}`;
+    if (row) return { ok: true, event: toEvent(row) };
+    const [exists] = await tx`SELECT 1 FROM events WHERE id = ${eventId} AND org_id = ${orgId}`;
+    return { ok: false, code: exists ? "event_cancelled" : "not_found" };
+  });
+}
+
+/**
+ * A page of published Events across every Organization, oldest first, or only those of
+ * the Organization with `orgSlug` (none if no org has it).
+ */
+export async function listPublishedEvents(
+  orgSlug: string | null,
+  page: PageRequest,
+  scope: string,
+): Promise<Page<Event>> {
+  const sql = db();
+  const bySlug =
+    orgSlug === null ? sql`` : sql`AND org_id = (SELECT id FROM orgs WHERE slug = ${orgSlug})`;
+  const rows = await sql<(EventRow & { sort_us: number })[]>`
+    SELECT ${sql(EVENT_COLUMNS)}, ${sortKey(sql)}
+    FROM events
+    WHERE status = 'published' ${bySlug} ${afterCursor(sql, page.after)}
+    ORDER BY created_at, id
+    LIMIT ${page.limit + 1}`;
+  const built = buildPage(rows, page.limit, scope);
+  return { next_cursor: built.next_cursor, items: built.items.map(toEvent) };
+}
+
+/** A published Event, or null for drafts, cancelled and unknown Events. */
+export async function getPublishedEvent(eventId: string): Promise<Event | null> {
+  const sql = db();
+  const [row] = await sql<EventRow[]>`
+    SELECT ${sql(EVENT_COLUMNS)} FROM events WHERE id = ${eventId} AND status = 'published'`;
+  return row ? toEvent(row) : null;
 }
