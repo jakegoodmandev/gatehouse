@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { importCsv } from "./test/attendees.ts";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
 import { eventAction } from "./test/events.ts";
 import { api } from "./test/http.ts";
@@ -13,17 +14,6 @@ const importBody = z.object({
 });
 
 const attendeePage = z.object({ items: z.array(orderBody.shape.tickets.element) });
-
-/** POST the CSV text (or raw bytes) as the multipart `file` field. */
-const importCsv = (orgId: string, eventId: string, token: string, csv: string | Uint8Array) => {
-  const form = new FormData();
-  form.append("file", new Blob([csv], { type: "text/csv" }), "attendees.csv");
-  return api(`/api/orgs/${orgId}/events/${eventId}/attendees/import`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}` },
-    body: form,
-  });
-};
 
 /** One valid data row for a ticket type named General. */
 const row = (i: number) => `a${i}@x.com,A,General\n`;

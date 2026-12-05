@@ -104,10 +104,12 @@ type TicketTypeRow = { id: string; name: string; remaining: number };
  * Issues one Complimentary Ticket (no order, price 0, no ledger entry) per row whose
  * ticket type names one of the Event's, all or nothing, in one transaction (ADR 0001):
  *
- * 1. The Event is locked FOR SHARE, so it can't be cancelled meanwhile; a cancelled Event
- *    is `event_cancelled`.
+ * 1. The Event is locked FOR SHARE, in its own statement, so it can't be cancelled
+ *    meanwhile; a cancelled Event is `event_cancelled`.
  * 2. `expire_overdue_orders` locks every ticket type of the Event in id order and releases
- *    overdue Holds, so `remaining` is exact and can't change before the claims.
+ *    overdue Holds, so `remaining` is exact and can't change before the claims. Event, then
+ *    ticket types: the lock order of Event cancellation (ADR 0004), so the two can't
+ *    deadlock and cancellation voids every comp an import committed before it.
  * 3. If the rows need more than `remaining` of any ticket type, nothing is created
  *    (`sold_out`). Otherwise each claim moves units straight to `sold`, guarded by the
  *    inventory condition, and the Tickets are inserted.
