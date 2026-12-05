@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { login, registeredUser, TEST_PASSWORD } from "./test/auth.ts";
+import { api } from "./test/http.ts";
 
 const WRONG = "wrong password!";
 
@@ -63,5 +64,29 @@ describe("login rate limit under concurrency", () => {
       Array.from({ length: 15 }, () => login(email, TEST_PASSWORD)),
     );
     expect(responses.map((r) => r.status)).toEqual(Array<number>(15).fill(200));
+  });
+});
+
+describe("login under load", () => {
+  it("gives exactly 10×401 and 20×429 for 30 parallel bad logins", async () => {
+    const { email } = await registeredUser();
+    const responses = await Promise.all(Array.from({ length: 30 }, () => login(email, WRONG)));
+    const statuses = responses.map((r) => r.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(10);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(20);
+  });
+
+  it("keeps /me responsive during a burst of logins for many emails", async () => {
+    const { token } = await registeredUser();
+    const burst = Promise.all(
+      Array.from({ length: 100 }, () => login(`burst-${crypto.randomUUID()}@example.com`, WRONG)),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50)); // let the logins start hashing
+    const started = performance.now();
+    const me = await api("/api/me", { headers: { authorization: `Bearer ${token}` } });
+    const elapsed = performance.now() - started;
+    await burst;
+    expect(me.status).toBe(200);
+    expect(elapsed).toBeLessThan(150);
   });
 });
