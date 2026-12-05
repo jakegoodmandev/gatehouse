@@ -108,6 +108,14 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 
 - **A URL blocked at delivery time is a failed attempt.** It's recorded with `status_code: null` and follows the normal backoff, up to 5 attempts.
 - Each attempt in the `/deliveries` list also carries its Delivery's `id` and `type`, so a failed attempt can be matched to the occurrence that caused it.
+- **Delivery Attempt objects** are `{id, delivery_id, type, attempt, status_code, created_at}`. `delivery_id` is the `id` in the body, which is the occurrence's id, so every Webhook that receives one occurrence sees the same `id`. `created_at` is when the request started.
+- **Webhook objects** are `{id, org_id, url, events, kind, created_by, created_at}`, never with the secret. `events` must be a non-empty list of the five spec types (unknown types are 400); duplicates are dropped. URLs are at most 2,048 characters.
+- **`order.paid` data is `{order}`**, the order object the API returns, without tickets, so a 10,000-unit order doesn't make a huge body and ticket codes can't leak. A free order fires `order.paid` when it is created, since it is paid then. Idempotent replays fire nothing.
+- **A host that doesn't resolve at registration is accepted.** It can't point at a private address yet, and every attempt resolves it again and fails with `status_code: null` if it is blocked or still unresolved. A host is blocked if any address it resolves to is blocked. `localhost`, `*.localhost` and metadata names are blocked by name. Hosts in `WEBHOOK_ALLOWED_HOSTS` skip every address check.
+- **The address checked is the address connected to.** Delivery resolves the host inside the HTTP client's own lookup and refuses blocked addresses there, so DNS rebinding after the check can't reach a private address.
+- **Blocked ranges** go beyond the spec's list: also CGNAT `100.64/10`, multicast, reserved, documentation and benchmarking ranges, and IPv6 addresses carrying a blocked IPv4 address (mapped, NAT64, 6to4).
+- **A Delivery is sent at least once per attempt.** If the app dies after sending but before recording, the lease runs out (30 s, or at the next boot) and the same attempt is sent again with the same body and `id`. Deleting a Webhook deletes its queued Deliveries and Attempts.
+- **Webhook secrets are stored as is**, unlike tokens, because every attempt is signed with them. They are returned only by the create call and never logged.
 
 ## Teams (Addendum A)
 
