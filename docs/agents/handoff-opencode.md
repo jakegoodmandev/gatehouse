@@ -49,12 +49,20 @@ rex new t-<slug> -c ../gatehouse-wt/<slug> --env GATEHOUSE_PORT=<port> --env GAT
   -- opencode --auto --prompt "Use the work-ticket skill to continue GitHub issue #<n>. Read the issue's progress comments and git log first. The orchestrator is Rex session 'main'; report with ~/Code/antler-hackathon-2026/gatehouse/scripts/agents/tell.sh main \"<message>\"." ../gatehouse-wt/<slug>
 ```
 
+## 3b. Update at about 14:05 ET
+
+- **PR #29** (`18-teams` → `addendum-a`): ticket 18 (#24). A spec check is running, and the implementer `t-18-teams` is applying revised criteria (#24 "Addendum A changes (revised)").
+- **PR #30** (`06-orders-holds` → `05-ticket-types`): ticket 06 (#7). A Fable spec check is running (money ticket). Handover notes for #8 and #10 are in their issue comments.
+- **PR #28** is getting one more commit: the Event Scope seam (`findEventInScope` with scope "everything"; `getOrgEvent` no longer exported).
+- **Revised Addendum A** (PR #23 commit ede1bfe): #8, #12, #15 and #16 are **no longer blocked by #25**. They use the seam from #6 instead, and #25 only fills in the real scope resolver. Revised criteria are appended to #6, #8–#12, #15, #16 and #24–#27.
+- **Next to start:** ticket 07 (#8), stacked on `06-orders-holds`, and ticket 19 (#25), stacked on `18-teams`. Both were held because of the 3-implementer limit.
+
 ## 4. Ticket graph (parent #1; ticket NN is issue NN+1 up to 17)
 
 Frontier after the handoff:
-- 05 (#6) → 06 (#7) → 07 (#8). **07 is also blocked by 19 (#25).**
+- 05 (#6) → 06 (#7) → 07 (#8). (After the revision, 07 no longer waits for #25.)
 - 18 (#24) → 19 (#25).
-- After 07: 08 webhooks (#9) and 09 expiry and cancel (#10). After 08: 10 refunds (#11) and 11 check-in (#12, also needs #25). 12 waitlist (#13) needs 09 and 10. 13 cancellation cascade (#14) needs 10 and 12. 14 CSV (#15) needs 11 and #25. 15 covers (#16) needs 05 and #25. 20 Lead refunds (#26) needs #25 and #11. 21 Lead webhooks (#27) needs #25 and #9. 16 hardening (#17) needs 13, 14, 15, 20 and 21. 17 docs (#18) is last.
+- After 07: 08 webhooks (#9) and 09 expiry and cancel (#10). After 08: 10 refunds (#11) and 11 check-in (#12). 12 waitlist (#13) needs 09 and 10. 13 cancellation cascade (#14) needs 10 and 12. 14 CSV (#15) needs 11. 15 covers (#16) needs 05. 20 Lead refunds (#26) needs #25 and #11. 21 Lead webhooks (#27) needs #25 and #9. 16 hardening (#17) needs 13, 14, 15, 20 and 21. 17 docs (#18) is last.
 - Query live: `gh api repos/jakegoodmandev/gatehouse/issues/1/sub_issues --paginate --jq '.[] | "#\(.number) \(.state) blockers=\(.issue_dependencies_summary.blocked_by) \(.title)"'`
 
 Open tickets carry "Addendum A changes" sections and handover comments, for example #7 has notes from 05.
