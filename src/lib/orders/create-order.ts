@@ -1,6 +1,7 @@
+import type { TransactionSql } from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { config } from "../../config.ts";
-import { db } from "../../db/client.ts";
+import { db, type Sql } from "../../db/client.ts";
 import {
   type Order,
   ORDER_COLUMNS,
@@ -36,8 +37,12 @@ export type CreateOrderFailure =
   | "sold_out"
   | "idempotency_conflict";
 
+/**
+ * A created or replayed order. `json` is the `{order, tickets}` response body, serialized
+ * once at creation and stored as text, so every replay is byte-identical.
+ */
 export type CreateOrderResult =
-  { ok: true; status: number; body: OrderResponse } | { ok: false; code: CreateOrderFailure };
+  { ok: true; json: string } | { ok: false; code: CreateOrderFailure };
 
 /** Request lines merged per Ticket Type, in order of first appearance. */
 export function mergeLines(lines: readonly OrderLine[]): OrderLine[] {
@@ -61,6 +66,39 @@ export function requestHash(eventId: string, merged: readonly OrderLine[]): stri
     .digest("hex");
 }
 
+type StoredOrder = { ok: true; json: string } | { ok: false; code: "idempotency_conflict" } | null;
+
+/** The stored response for a key: replayed for the same request, a conflict for another. */
+async function lookupStoredOrder(
+  sql: Sql | TransactionSql,
+  userId: string,
+  key: string,
+  hash: string,
+): Promise<StoredOrder> {
+  const [stored] = await sql<{ request_hash: string; response: string }[]>`
+    SELECT request_hash, response FROM idempotency_keys
+    WHERE user_id = ${userId} AND endpoint = ${ENDPOINT} AND key = ${key}`;
+  if (!stored) return null;
+  return stored.request_hash === hash
+    ? { ok: true, json: stored.response }
+    : { ok: false, code: "idempotency_conflict" };
+}
+
+/**
+ * The outcome of a request whose key is already used: its stored response, or a conflict.
+ * Null if the key is unused. Routes call it before the event checks, so a replay still
+ * works after the event is cancelled. (`createOrder` checks again under its lock.)
+ */
+export async function findStoredOrder(
+  userId: string,
+  idempotencyKey: string,
+  eventId: string,
+  lines: readonly OrderLine[],
+): Promise<StoredOrder> {
+  const hash = requestHash(eventId, mergeLines(lines));
+  return lookupStoredOrder(db(), userId, idempotencyKey, hash);
+}
+
 /** A ticket code: 144 random bits, base64url (24 characters). */
 const newTicketCode = () => randomBytes(18).toString("base64url");
 
@@ -79,7 +117,8 @@ type TicketTypeRow = {
  * Creates an Order that holds its units, all or nothing, in one transaction (ADR 0001):
  *
  * 1. A per-(user, endpoint, key) advisory lock serializes requests with the same key; a
- *    stored response with the same request hash is replayed as is.
+ *    stored response with the same request hash is replayed as is, another hash is a
+ *    conflict.
  * 2. The event must be published (FOR SHARE, so it can't be cancelled meanwhile).
  * 3. `expire_overdue_orders` locks every ticket type of the event in id order and
  *    releases overdue holds, so the counters equal the real Holds when read below.
@@ -96,15 +135,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
   return db().begin(async (tx): Promise<CreateOrderResult> => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(
       ${`${input.buyer.id}:${ENDPOINT}:${input.idempotencyKey}`}, 0))`;
-    const [stored] = await tx<
-      { request_hash: string; status_code: number; response: OrderResponse }[]
-    >`
-      SELECT request_hash, status_code, response FROM idempotency_keys
-      WHERE user_id = ${input.buyer.id} AND endpoint = ${ENDPOINT}
-        AND key = ${input.idempotencyKey}`;
-    if (stored?.request_hash === hash) {
-      return { ok: true, status: stored.status_code, body: stored.response };
-    }
+    const stored = await lookupStoredOrder(tx, input.buyer.id, input.idempotencyKey, hash);
+    if (stored) return stored;
 
     const [event] = await tx<{ status: string; started: boolean }[]>`
       SELECT status, starts_at <= now() AS started FROM events
@@ -131,7 +163,6 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     if (lines.some((line) => line.quantity > line.ticketType.max_per_order)) {
       return { ok: false, code: "max_per_order_exceeded" };
     }
-    if (stored) return { ok: false, code: "idempotency_conflict" };
     if (event.started || lines.some((line) => !line.ticketType.on_sale)) {
       return { ok: false, code: "sales_closed" };
     }
@@ -193,10 +224,10 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     }
 
     const body: OrderResponse = { order: toOrder(orderRow, items), tickets };
+    const json = JSON.stringify(body);
     await tx`
       INSERT INTO idempotency_keys (user_id, endpoint, key, request_hash, status_code, response)
-      VALUES (${input.buyer.id}, ${ENDPOINT}, ${input.idempotencyKey}, ${hash}, 201,
-        ${tx.json(body)})`;
-    return { ok: true, status: 201, body };
+      VALUES (${input.buyer.id}, ${ENDPOINT}, ${input.idempotencyKey}, ${hash}, 201, ${json})`;
+    return { ok: true, json };
   });
 }

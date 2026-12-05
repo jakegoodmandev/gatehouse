@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
+import { eventAction } from "./test/events.ts";
 import {
   createOrder,
   newKey,
@@ -138,5 +139,40 @@ describe("order Idempotency-Key", () => {
     const ids = new Set(responses.map((r) => orderBody.parse(r.body).order.id));
     expect(ids.size).toBe(1);
     expect(await remainingOf(eventId, ticketTypeId)).toBe(98);
+  });
+
+  it("replays byte for byte", async () => {
+    const { eventId, ticketTypeIds, buyer } = await onSale({}, {});
+    const [a, b] = pair(ticketTypeIds);
+    const key = newKey();
+    const body = {
+      items: [
+        { ticket_type_id: a, quantity: 1 },
+        { ticket_type_id: b, quantity: 2 },
+      ],
+    };
+    const first = await createOrder(eventId, buyer.token, body, key);
+    const replay = await createOrder(eventId, buyer.token, body, key);
+    expect(replay.status).toBe(201);
+    expect(replay.text).toBe(first.text);
+  });
+
+  it("replays after the event is cancelled, and still rejects a different body", async () => {
+    const { owner, orgId, eventId, ticketTypeId, buyer } = await onSale();
+    const key = newKey();
+    const first = await createOrder(eventId, buyer.token, oneLine(ticketTypeId), key);
+    expect(first.status).toBe(201);
+    expect((await eventAction(orgId, eventId, "cancel", owner.token)).status).toBe(200);
+
+    const replay = await createOrder(eventId, buyer.token, oneLine(ticketTypeId), key);
+    expect(replay.status).toBe(201);
+    expect(replay.text).toBe(first.text);
+
+    const changed = await createOrder(eventId, buyer.token, oneLine(ticketTypeId, 2), key);
+    expect(changed.status).toBe(409);
+    expect(changed.body).toMatchObject({ error: { code: "idempotency_conflict" } });
+
+    const fresh = await createOrder(eventId, buyer.token, oneLine(ticketTypeId));
+    expect(fresh.status).toBe(404);
   });
 });
