@@ -54,6 +54,10 @@ _Avoid_: Member (unqualified)
 A Member covers an **Event** that has no **Team**, or whose Team is in the **Subtree** of any Team they belong to.
 _Avoid_: Can see, owns, has access
 
+**Event Scope**:
+The **Events** a **Member** **Covers** and the Events they **Lead**, taken together. Owners Cover and Lead every Event. **Unscoped Staff** Cover every Event but Lead none.
+_Avoid_: Permissions, visibility, access list
+
 **Leads (an Event)**:
 A Member leads an **Event** whose **Team** is in the **Subtree** of a Team where they are **Lead**. Nobody leads an Event that has no Team.
 _Avoid_: Manages, is responsible for
