@@ -28,6 +28,7 @@ describe("POST /api/orgs/{orgId}/events", () => {
         starts_at: "2027-06-01T23:00:00.000Z",
         ends_at: "2027-06-02T03:00:00.000Z",
         status: "draft",
+        team_id: null,
         cover_url: null,
         created_at: expect.stringMatching(/Z$/),
       },
