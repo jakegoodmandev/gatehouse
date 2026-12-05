@@ -49,7 +49,11 @@ orgEventRoutes.get("/orgs/:orgId/events", async (c) => {
   return c.json(await listOrgEvents(c.var.orgId, page, scope));
 });
 
-/** The `:eventId` Event of this org, or 404. Runs before body validation: 404 → 400. */
+/**
+ * The `:eventId` Event of this org, or 404. Runs before body validation: 404 → 400.
+ * The one org event lookup: every org route that takes an event calls it, so team scope
+ * (ADR 0003, `findEventInScope`) is applied here and nowhere else.
+ */
 export async function orgEvent(orgId: string, rawEventId: string) {
   const eventId = parseId(rawEventId);
   const event = eventId ? await getOrgEvent(orgId, eventId) : null;
