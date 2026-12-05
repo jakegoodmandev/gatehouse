@@ -10,8 +10,8 @@ import {
   type ScheduleFailure,
   updateEvent,
 } from "../lib/events/events.ts";
-import { listTicketTypes } from "../lib/events/ticket-types.ts";
 import { coversTeam, mayMoveEvent } from "../lib/events/scope.ts";
+import { listTicketTypes } from "../lib/events/ticket-types.ts";
 import { readJson, validateBody } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
 import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";

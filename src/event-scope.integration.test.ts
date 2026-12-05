@@ -4,14 +4,16 @@ import { z } from "zod";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
 import {
   createdEventId,
+  createdTicketTypeId,
   createEvent,
   eventAction,
+  publishedEvent,
   updateEvent,
   validEvent,
   validTicketType,
 } from "./test/events.ts";
 import { api } from "./test/http.ts";
-import { authed, orgWithMember, orgWithOwner } from "./test/orgs.ts";
+import { authed, orgWithOwner } from "./test/orgs.ts";
 import { createdTeamId, deleteTeam, joinTeam, removeTeamMember } from "./test/teams.ts";
 
 const eventBody = z.object({ event: z.object({ id: z.string(), team_id: z.string().nullable() }) });
@@ -116,7 +118,8 @@ describe("Event Scope", () => {
   });
 
   it("gives 404 on every org event route for an event outside the scope", async () => {
-    const { orgId, events, people } = await torontoOrg();
+    const { owner, orgId, events, people } = await torontoOrg();
+    const sportsTicketType = await createdTicketTypeId(orgId, events.sports, owner.token);
     const token = people.music.token;
     const base = `/api/orgs/${orgId}/events/${events.sports}`;
     const responses = await Promise.all([
@@ -125,8 +128,9 @@ describe("Event Scope", () => {
       api(`${base}/publish`, { method: "POST", ...authed(token) }),
       api(`${base}/cancel`, { method: "POST", ...authed(token) }),
       api(`${base}/ticket-types`, jsonRequest("POST", validTicketType, token)),
+      api(`${base}/ticket-types/${sportsTicketType}`, jsonRequest("PATCH", { name: "X" }, token)),
     ]);
-    expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404, 404]);
+    expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404, 404, 404]);
   });
 
   it("restores full access when Staff leave their last team", async () => {
@@ -134,6 +138,18 @@ describe("Event Scope", () => {
     const removed = await removeTeamMember(orgId, teams.music, people.music.id, owner.token);
     expect(removed.status).toBe(204);
     expect(await listedIds(orgId, people.music.token)).toEqual(Object.values(events).toSorted());
+  });
+});
+
+describe("team_id on public events", () => {
+  it("appears on public event objects too", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const teamId = await createdTeamId(orgId, owner.token);
+    const { eventId } = await publishedEvent(orgId, owner.token);
+    await updateEvent(orgId, eventId, owner.token, { team_id: teamId });
+    const response = await api(`/api/events/${eventId}`);
+    expect(response.status).toBe(200);
+    expect(eventBody.parse(response.body).event.team_id).toBe(teamId);
   });
 });
 
@@ -215,24 +231,24 @@ describe("DELETE a team with events", () => {
   });
 });
 
+/** torontoOrg plus Vancouver (a second root team) and a Lead of both Music and Sports. */
+async function movingOrg() {
+  const org = await torontoOrg();
+  const vancouver = await createdTeamId(org.orgId, org.owner.token, null, "Vancouver");
+  const twoTeamLead = await registeredUser("Lead");
+  await api(
+    `/api/orgs/${org.orgId}/members`,
+    jsonRequest("POST", { email: twoTeamLead.email, role: "staff" }, org.owner.token),
+  );
+  await joinTeam(org.orgId, org.teams.music, org.owner.token, twoTeamLead.id, "lead");
+  await joinTeam(org.orgId, org.teams.sports, org.owner.token, twoTeamLead.id, "lead");
+  return { ...org, vancouver, twoTeamLead };
+}
+
+const teamOf = async (orgId: string, eventId: string, token: string) =>
+  eventBody.parse((await readEvent(orgId, eventId, token)).body).event.team_id;
+
 describe("team_id on PATCH (moving an event)", () => {
-  /** torontoOrg plus Vancouver (a second root team) and a Lead of both Music and Sports. */
-  async function movingOrg() {
-    const org = await torontoOrg();
-    const vancouver = await createdTeamId(org.orgId, org.owner.token, null, "Vancouver");
-    const twoTeamLead = await registeredUser("Lead");
-    await api(
-      `/api/orgs/${org.orgId}/members`,
-      jsonRequest("POST", { email: twoTeamLead.email, role: "staff" }, org.owner.token),
-    );
-    await joinTeam(org.orgId, org.teams.music, org.owner.token, twoTeamLead.id, "lead");
-    await joinTeam(org.orgId, org.teams.sports, org.owner.token, twoTeamLead.id, "lead");
-    return { ...org, vancouver, twoTeamLead };
-  }
-
-  const teamOf = async (orgId: string, eventId: string, token: string) =>
-    eventBody.parse((await readEvent(orgId, eventId, token)).body).event.team_id;
-
   it("lets an Owner move an event anywhere, to no team and back", async () => {
     const { owner, orgId, events, teams, vancouver } = await movingOrg();
     const moved = await updateEvent(orgId, events.music, owner.token, { team_id: vancouver });
