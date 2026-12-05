@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
+import { psql } from "./test/db.ts";
+import { createdEventId, eventAction } from "./test/events.ts";
 import { api, type ApiResponse } from "./test/http.ts";
 import { addMember, authed, orgWithMember, orgWithOwner } from "./test/orgs.ts";
 import {
@@ -192,6 +194,50 @@ describe("DELETE /api/orgs/:orgId/teams/:teamId", () => {
     expect((await deleteTeam(orgId, parent, owner.token)).status).toBe(204);
     expect((await deleteTeam(orgId, parent, owner.token)).status).toBe(404);
   });
+
+  // Events can't be given a team through the API until #25, so these set `team_id` in SQL.
+  it("refuses a team with a draft or cancelled event", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const team = await createdTeamId(orgId, owner.token);
+    const draft = await createdEventId(orgId, owner.token);
+    const cancelled = await createdEventId(orgId, owner.token);
+    expect((await eventAction(orgId, cancelled, "cancel", owner.token)).status).toBe(200);
+
+    for (const eventId of [draft, cancelled]) {
+      await psql(`UPDATE events SET team_id = '${team}' WHERE id = '${eventId}'`);
+      expect(await errorOf(deleteTeam(orgId, team, owner.token))).toEqual([409, "team_not_empty"]);
+      await psql(`UPDATE events SET team_id = NULL WHERE id = '${eventId}'`);
+    }
+    expect((await deleteTeam(orgId, team, owner.token)).status).toBe(204);
+  });
+
+  it("refuses a team that an event is given while the delete runs", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const team = await createdTeamId(orgId, owner.token);
+    const eventId = await createdEventId(orgId, owner.token);
+
+    // Give the event the team in an open transaction, and commit only once the delete is
+    // blocked behind it: the delete's emptiness check passed, so only the FK can stop it.
+    const assign = psql(`DO $$ BEGIN
+      UPDATE events SET team_id = '${team}' WHERE id = '${eventId}';
+      FOR i IN 1..200 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND query LIKE 'DELETE FROM teams%');
+        PERFORM pg_sleep(0.05);
+      END LOOP;
+    END $$`);
+    await expect
+      .poll(() =>
+        psql(`SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+          AND wait_event = 'PgSleep' AND query LIKE '%${eventId}%'`),
+      )
+      .toBe("1");
+
+    expect(await errorOf(deleteTeam(orgId, team, owner.token))).toEqual([409, "team_not_empty"]);
+    await assign;
+    expect(await psql(`SELECT team_id FROM events WHERE id = '${eventId}'`)).toBe(team);
+  });
 });
 
 describe("403 before 400 for unjudgeable bodies", () => {
@@ -201,6 +247,9 @@ describe("403 before 400 for unjudgeable bodies", () => {
     const bad = { name: "A", parent_team_id: 5 };
     expect((await createTeam(orgId, member.token, bad)).status).toBe(403);
     expect((await createTeam(orgId, owner.token, bad)).status).toBe(400);
+    const huge = { name: "x".repeat(1024 * 1024 + 1) };
+    expect((await createTeam(orgId, member.token, huge)).status).toBe(403);
+    expect((await addTeamMember(orgId, team, member.token, huge)).status).toBe(403);
     expect((await addTeamMember(orgId, team, member.token, { user_id: 5 })).status).toBe(403);
     expect((await addTeamMember(orgId, team, owner.token, { user_id: 5 })).status).toBe(400);
     await joinTeam(orgId, team, owner.token, member.id, "lead");
