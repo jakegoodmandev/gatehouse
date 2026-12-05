@@ -5,7 +5,7 @@ argument-hint: "<issue number>"
 disable-model-invocation: true
 ---
 
-You are an **implementer**. The orchestrator is the Claude session named `main`. You own exactly one ticket, the GitHub issue passed as the argument, in this worktree and on its current branch.
+You are an **implementer**. The orchestrator is the Claude session named in your arguments (`orchestrator session: <name>`); "`main`" below means that session. You own exactly one ticket, the GitHub issue passed as the argument, in this worktree and on its current branch.
 
 ## 1. Orient
 

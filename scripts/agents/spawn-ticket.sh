@@ -11,5 +11,5 @@ rex new "t-$slug" -c "$wt" \
   --env GATEHOUSE_PORT="$port" \
   --env GATEHOUSE_URL="http://localhost:$port" \
   --env COMPOSE_PROJECT_NAME="gh-$slug" \
-  -- claude -n "t-$slug" --permission-mode auto "/work-ticket $issue"
+  -- claude -n "t-$slug" --permission-mode auto "/work-ticket $issue (orchestrator session: ${ORCHESTRATOR:-gatehouse-26})"
 echo "spawned t-$slug in $wt on :$port (base $base)"
