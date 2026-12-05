@@ -82,10 +82,11 @@ const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  *
  * 1. A per-(user, endpoint, key) advisory lock serializes requests with the same key; a
  *    stored response for the same request is replayed, another request is a conflict.
- * 2. The order row is locked, so refunds of one order run one at a time. It must be
- *    `paid` or `partially_refunded` (409 `invalid_order_state`), checked first.
- * 3. Every ticket must be this order's (400), then not void (409 `already_refunded`) and
- *    not checked in (409 `ticket_checked_in`). The tickets are locked in id order.
+ * 2. The order row is locked, so refunds of one order run one at a time. The list must be
+ *    non-empty and every ticket this order's (400), checked first since 400 precedes 409.
+ *    The tickets are locked in id order.
+ * 3. Then the order must be `paid` or `partially_refunded` (409 `invalid_order_state`),
+ *    and no ticket void (409 `already_refunded`) or checked in (409 `ticket_checked_in`).
  * 4. The tickets become void, their units leave `sold` (ticket types in id order, after
  *    the order, as in payment), the order becomes `refunded` once no ticket is left, else
  *    `partially_refunded`, one `refund` ledger entry is written for the locked-in prices
@@ -116,9 +117,6 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
       WHERE o.id = ${input.orderId} AND e.org_id = ${input.orgId}
       FOR UPDATE OF o`;
     if (!current) return { ok: false, code: "not_found" };
-    if (current.status !== "paid" && current.status !== "partially_refunded") {
-      return { ok: false, code: "invalid_order_state" };
-    }
 
     if (ticketIds.length === 0 || ticketIds.some((id) => !idSchema.safeParse(id).success)) {
       return { ok: false, code: "validation_error" };
@@ -128,6 +126,9 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
       WHERE order_id = ${input.orderId} AND id = ANY(${ticketIds}::uuid[])
       ORDER BY id FOR UPDATE`;
     if (tickets.length !== ticketIds.length) return { ok: false, code: "validation_error" };
+    if (current.status !== "paid" && current.status !== "partially_refunded") {
+      return { ok: false, code: "invalid_order_state" };
+    }
     if (tickets.some((t) => t.status === "void")) return { ok: false, code: "already_refunded" };
     if (tickets.some((t) => t.status === "checked_in")) {
       return { ok: false, code: "ticket_checked_in" };

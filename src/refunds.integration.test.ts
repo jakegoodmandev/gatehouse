@@ -82,7 +82,7 @@ describe("POST /orgs/{orgId}/orders/{orderId}/refunds", () => {
     expect(again.body).toMatchObject({ error: { code: "invalid_order_state" } });
   });
 
-  it("is 409 invalid_order_state for an order that isn't paid", async () => {
+  it("is 400, not 409, for ids that aren't the tickets of an unpaid or refunded order", async () => {
     const sale = await onSale();
     const other = await paidOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId));
     const pendingId = await createdOrderId(
@@ -90,13 +90,24 @@ describe("POST /orgs/{orgId}/orders/{orderId}/refunds", () => {
       sale.buyer.token,
       oneLine(sale.ticketTypeId),
     );
-
-    const response = await refund(sale.orgId, pendingId, sale.owner.token, {
-      ticket_ids: idsOf(other.tickets),
+    const refunded = await paidOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId));
+    const full = await refund(sale.orgId, refunded.order.id, sale.owner.token, {
+      ticket_ids: idsOf(refunded.tickets),
     });
+    expect(full.status).toBe(201);
 
-    expect(response.status).toBe(409);
-    expect(response.body).toMatchObject({ error: { code: "invalid_order_state" } });
+    for (const [orderId, ticket_ids] of [
+      [pendingId, idsOf(other.tickets)],
+      [pendingId, []],
+      [pendingId, ["bad"]],
+      [refunded.order.id, [randomUUID()]],
+      [refunded.order.id, idsOf(other.tickets)],
+    ] as const) {
+      const response = await refund(sale.orgId, orderId, sale.owner.token, { ticket_ids });
+      expect({ ticket_ids, status: response.status }).toEqual({ ticket_ids, status: 400 });
+      expect(response.body).toMatchObject({ error: { code: "validation_error" } });
+    }
+    expect(await refundEntries(sale.orgId, sale.owner.token)).toHaveLength(1);
   });
 
   it("is 400 for a ticket of another order, and refunds nothing", async () => {
@@ -154,6 +165,32 @@ describe("POST /orgs/{orgId}/orders/{orderId}/refunds", () => {
       { order_id: sale.order.id, amount_cents: 0 },
     ]);
     expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(10);
+  });
+
+  it("refunds more than 1000 tickets in one request", async () => {
+    const sale = await onSale(
+      { price_cents: 1, quantity: 600, max_per_order: 1000 },
+      { price_cents: 2, quantity: 600, max_per_order: 1000 },
+    );
+    const [first, second] = sale.ticketTypeIds;
+    const paid = await paidOrder(sale.eventId, sale.buyer.token, {
+      items: [
+        { ticket_type_id: first, quantity: 600 },
+        { ticket_type_id: second, quantity: 600 },
+      ],
+    });
+    expect(paid.tickets).toHaveLength(1200);
+
+    const response = await refund(sale.orgId, paid.order.id, sale.owner.token, {
+      ticket_ids: idsOf(paid.tickets),
+    });
+
+    expect(response.status).toBe(201);
+    expect(refundBody.parse(response.body)).toMatchObject({
+      refund: { amount_cents: 1800 },
+      order: { status: "refunded" },
+    });
+    expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(600);
   });
 
   it("treats a repeated ticket id as one ticket", async () => {

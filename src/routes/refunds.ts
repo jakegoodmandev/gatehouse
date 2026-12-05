@@ -17,8 +17,8 @@ export const refundRoutes = new Hono<MemberEnv>();
 /** 1 to 255 printable ASCII characters, as for orders. */
 const IDEMPOTENCY_KEY = /^[\x20-\x7E]{1,255}$/;
 
-// Ids are checked against the order in the lib, after the order's state (409 first).
-const refundBody = z.object({ ticket_ids: z.array(z.string().max(64)).max(1000) });
+// Ids are checked against the order in the lib. No count cap: the body size cap bounds it.
+const refundBody = z.object({ ticket_ids: z.array(z.string().max(64)) });
 
 const FAILURES: Record<RefundOrderFailure, [ErrorCode, string]> = {
   not_found: ["not_found", "Order not found."],
