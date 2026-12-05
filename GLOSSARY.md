@@ -10,15 +10,57 @@ _Avoid_: Org account, company, tenant (in code and docs)
 
 **Member**:
 A user who belongs to an **Organization** with exactly one role: **Owner** or **Staff**.
-_Avoid_: Admin, employee, team member
+_Avoid_: Admin, employee, member (when you mean a **Team Member**)
 
 **Owner**:
 A **Member** who can do everything in the **Organization**, including refunds, the ledger, members and webhooks.
 _Avoid_: Admin, organizer
 
 **Staff**:
-A **Member** who runs **Events** day to day but can't cancel them, refund, or manage members or webhooks.
+A **Member** who runs **Events** day to day but can't cancel them or manage members. Staff refund, read the ledger and manage **Webhooks** only as a **Lead**.
 _Avoid_: Employee, door staff, operator
+
+**Scoped Staff**:
+**Staff** who belong to at least one **Team**, and so see only the **Events** they **Cover**.
+_Avoid_: Team staff, restricted staff
+
+**Unscoped Staff**:
+**Staff** who belong to no **Team**, and so see every **Event** in the **Organization**.
+_Avoid_: Org-wide staff, global staff
+
+## Teams
+
+**Team**:
+A named group of **Members** inside an **Organization**, nested under at most one parent Team, up to five levels deep.
+_Avoid_: Group, department, division
+
+**Subtree**:
+A **Team** together with all of its descendant Teams.
+_Avoid_: Branch, children (when you mean every descendant)
+
+**Team Membership**:
+A **Member**'s place in one **Team**, with the role **Lead** or **Team Member**. A Member may hold several, one per Team.
+_Avoid_: Team role, assignment
+
+**Lead**:
+A **Team Membership** role, and a Member holding it, who manages the Team's **Subtree** and can refund, read the ledger and own **Webhooks** for the **Events** they **Lead**.
+_Avoid_: Manager, team admin, team owner
+
+**Team Member**:
+A **Team Membership** role, and a Member holding it, with **Staff** access limited to the **Events** they **Cover**.
+_Avoid_: Member (unqualified)
+
+**Cover**:
+A Member covers an **Event** that has no **Team**, or whose Team is in the **Subtree** of any Team they belong to.
+_Avoid_: Can see, owns, has access
+
+**Event Scope**:
+The **Events** a **Member** **Covers** and the Events they **Lead**, taken together. Owners Cover and Lead every Event. **Unscoped Staff** Cover every Event but Lead none.
+_Avoid_: Permissions, visibility, access list
+
+**Leads (an Event)**:
+A Member leads an **Event** whose **Team** is in the **Subtree** of a Team where they are **Lead**. Nobody leads an Event that has no Team.
+_Avoid_: Manages, is responsible for
 
 **Attendee**:
 Any user who isn't a **Member** of the **Organization** in question. Attendees see only published **Events** and their own **Orders**.
@@ -87,8 +129,16 @@ _Avoid_: Attendee (when you mean a specific ticket's person), owner
 ## Webhooks
 
 **Webhook**:
-An **Owner**-registered URL that receives notifications of chosen kinds of activity in the **Organization**.
+A registered URL that receives notifications of chosen kinds of activity in the **Organization**. It is an **Org Webhook** or a **Lead Webhook**.
 _Avoid_: Callback, hook, subscription
+
+**Org Webhook**:
+A **Webhook** registered by an **Owner**, which receives activity for every **Event** in the **Organization**.
+_Avoid_: Owner webhook, global webhook
+
+**Lead Webhook**:
+A **Webhook** registered by a **Lead** who isn't an **Owner**. It belongs to that Lead and receives activity only for **Events** they **Lead** when it happens.
+_Avoid_: Team webhook, scoped webhook
 
 **Delivery**:
 One notification of one occurrence to one **Webhook**. It carries the occurrence's id, which is the same on every **Delivery Attempt**.

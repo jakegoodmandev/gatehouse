@@ -5,7 +5,7 @@ argument-hint: "<issue number>"
 disable-model-invocation: true
 ---
 
-You are an **implementer**. The orchestrator is the Claude session named in your arguments (`orchestrator session: <name>`); "`main`" below means that session. You own exactly one ticket, the GitHub issue passed as the argument, in this worktree and on its current branch.
+You are an **implementer**. The orchestrator is named in your prompt; "`main`" below means that session. **To message it:** use SendMessage if your agent has it (Claude Code). Otherwise run `scripts/agents/tell.sh <orchestrator-rex-session> "<message>"` (OpenCode, or any agent), which types the message into the orchestrator's Rex session. Messages from the orchestrator arrive the same way, typed into your session. You own exactly one ticket, the GitHub issue passed as the argument, in this worktree and on its current branch.
 
 ## 1. Orient
 
@@ -32,5 +32,7 @@ Call the Skill tool with `tdd`. **The seams are already agreed; don't ask the us
 ## 4. Stay available
 
 Wait for messages from `main`: spec-check findings and the user's review comments. Fix them, push, reply to each review thread, and report back to `main`. Do not start other tickets.
+
+Push to your branch after every green slice (WIP commits are fine), so another agent can resume if this session dies.
 
 If you're blocked (the spec is unclear, a dependency is missing, the environment is broken), message `main` straight away with a precise question. Don't guess on spec behaviour.

@@ -104,6 +104,8 @@ Any user can create an organization. Within an org, a user has exactly one role:
 
 **Permissions**
 
+> Addendum A (`SPEC-ADDENDUM-A.md`) adds nested Teams that narrow Staff access and let team Leads refund, view the ledger and manage their own webhooks. It overrides this section where they differ.
+
 | Action | Owner | Staff | Attendee |
 | :---- | :---- | :---- | :---- |
 | View org, its events (including drafts) and orders | Yes | Yes | No (404) |

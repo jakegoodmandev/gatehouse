@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
 import { updateTicketType } from "./test/events.ts";
+import { api } from "./test/http.ts";
 import { createOrder, oneLine, onSale, orderBody, pair, remainingOf } from "./test/orders.ts";
+import { authed } from "./test/orgs.ts";
 
 // Needs a stack started with a short hold, e.g.
 // `ORDER_HOLD_SECONDS=2 bun run start` and the same variable for the test run.
@@ -41,5 +43,17 @@ describe.runIf(holdSeconds <= 5)("expiry before claims", () => {
       quantity: 5,
     });
     expect(response.status).toBe(200);
+  });
+
+  it("doesn't count overdue holds in remaining on event reads", async () => {
+    const { owner, orgId, eventId, ticketTypeId, buyer } = await onSale({ quantity: 3 });
+    expect((await createOrder(eventId, buyer.token, oneLine(ticketTypeId, 3))).status).toBe(201);
+    expect(await remainingOf(eventId, ticketTypeId)).toBe(0);
+
+    await Bun.sleep((holdSeconds + 1) * 1000);
+
+    expect(await remainingOf(eventId, ticketTypeId)).toBe(3);
+    const orgView = await api(`/api/orgs/${orgId}/events/${eventId}`, authed(owner.token));
+    expect(orgView.body).toMatchObject({ ticket_types: [{ id: ticketTypeId, remaining: 3 }] });
   });
 });

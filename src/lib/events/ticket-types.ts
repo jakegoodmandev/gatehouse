@@ -58,9 +58,16 @@ function toTicketType(row: TicketTypeRow): TicketType {
   };
 }
 
-/** An Event's Ticket Types, oldest first. */
+/** An Event's Ticket Types, oldest first, with overdue holds released (ADR 0001). */
 export async function listTicketTypes(eventId: string): Promise<TicketType[]> {
   const sql = db();
+  // Only when there is something to expire, so reads usually take no locks. The check
+  // uses the partial index on pending orders.
+  await sql`
+    SELECT expire_overdue_orders(${eventId})
+    WHERE EXISTS (
+      SELECT 1 FROM orders
+      WHERE event_id = ${eventId} AND status = 'pending' AND expires_at <= now())`;
   const rows = await sql<TicketTypeRow[]>`
     SELECT ${sql(TICKET_TYPE_COLUMNS)} FROM ticket_types
     WHERE event_id = ${eventId}
