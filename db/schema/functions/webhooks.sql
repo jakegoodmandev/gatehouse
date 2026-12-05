@@ -3,15 +3,22 @@
 -- Delivery (ADR 0002, ADR 0003):
 --
 -- - An Org Webhook receives every occurrence it subscribes to.
--- - A Lead Webhook receives only occurrences for an Event its creator leads right now, so
---   a null Event matches none. Until Teams land (#25) nobody leads an Event, so no Lead
---   Webhook matches; the Teams merge replaces `false` below with
---   `p_event_id = ANY(<events in led_team_ids(w.org_id, w.created_by)>)`.
+-- - A Lead Webhook receives only occurrences for an Event its creator leads right now: the
+--   Event's team is in the Subtree of a team where the creator holds a `lead` Team
+--   Membership. That reach comes from Team Memberships alone, not `led_team_ids`, which
+--   is every team for Owners, so a Lead Webhook doesn't widen if its creator becomes an
+--   Owner. A creator who leaves the org loses their Team Memberships, and so the reach.
+--   An Event with no team, or a null Event, matches none.
+--
+-- It runs as each Delivery is inserted, in the action's transaction (ADR 0002, ADR 0003).
 CREATE OR REPLACE FUNCTION webhook_receives(w webhooks, p_type text, p_event_id uuid)
 RETURNS boolean
 LANGUAGE sql STABLE AS $$
   SELECT p_type = ANY(w.events)
-    AND (w.kind = 'org' OR (w.kind = 'lead' AND p_event_id IS NOT NULL AND false));
+    AND (w.kind = 'org' OR (w.kind = 'lead' AND EXISTS (
+      SELECT 1 FROM events e
+      WHERE e.id = p_event_id AND e.org_id = w.org_id
+        AND e.team_id = ANY(team_subtree_ids(w.org_id, w.created_by, true)))));
 $$;
 
 -- Queues one Delivery per subscribed Webhook of the org for one occurrence. Call it inside
