@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 -- The org ledger pages.
 CREATE INDEX IF NOT EXISTS ledger_entries_org_page_idx ON ledger_entries (org_id, created_at, id);
 CREATE INDEX IF NOT EXISTS ledger_entries_order_idx ON ledger_entries (order_id);
+-- At most one payment per order, whatever code path writes it.
+CREATE UNIQUE INDEX IF NOT EXISTS ledger_entries_one_payment_idx ON ledger_entries (order_id)
+  WHERE type = 'payment';
 
 CREATE OR REPLACE FUNCTION ledger_entries_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$

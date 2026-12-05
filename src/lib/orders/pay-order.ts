@@ -31,24 +31,27 @@ export const approvedCard = (cardNumber: string) =>
  * Pays a pending Order in one transaction:
  *
  * 1. Locks the order row, so concurrent payments of one order run one at a time.
- * 2. The order must be `pending` and not past `expires_at` (409 `invalid_order_state`),
- *    by the clock after the row lock is granted, not at transaction start,
+ * 2. The order must be `pending`, not past `expires_at` (by the clock after the row lock is
+ *    granted, not at transaction start), and its event still published
+ *    (409 `invalid_order_state`),
  *    checked before the card, so a declined card on a paid order is still 409.
  * 3. A declined card changes nothing (402), and the order stays pending.
  * 4. The conditional transition `pending → paid` (`WHERE status = 'pending' AND
- *    expires_at > now()`) is the guard; then the held units of each Ticket Type move to
+ *    expires_at > now() AND` the event is published) is the guard; then the held units of each Ticket Type move to
  *    `sold` (types locked in id order, after the order: see `expire_overdue_orders`), one
  *    Ticket is issued per unit at its item's locked-in price, and one `payment` ledger
  *    entry is written for the total.
  */
 export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
   return db().begin(async (tx): Promise<PayOrderResult> => {
-    const [current] = await tx<{ status: string; overdue: boolean }[]>`
-      SELECT status, expires_at <= clock_timestamp() AS overdue FROM orders
-      WHERE id = ${input.orderId} AND user_id = ${input.buyer.id}
-      FOR UPDATE`;
+    // Locks only the order row (`FOR UPDATE OF o`): the event is read, not locked.
+    const [current] = await tx<{ status: string; overdue: boolean; event_status: string }[]>`
+      SELECT o.status, o.expires_at <= clock_timestamp() AS overdue, e.status AS event_status
+      FROM orders o JOIN events e ON e.id = o.event_id
+      WHERE o.id = ${input.orderId} AND o.user_id = ${input.buyer.id}
+      FOR UPDATE OF o`;
     if (!current) return { ok: false, code: "not_found" };
-    if (current.status !== "pending" || current.overdue) {
+    if (current.status !== "pending" || current.overdue || current.event_status !== "published") {
       return { ok: false, code: "invalid_order_state" };
     }
     if (input.card.outcome === "declined") return { ok: false, code: "payment_declined" };
@@ -57,7 +60,7 @@ export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
       UPDATE orders o SET status = 'paid', card_last4 = ${input.card.last4}, updated_at = now()
       FROM events e
       WHERE o.id = ${input.orderId} AND e.id = o.event_id
-        AND o.status = 'pending' AND o.expires_at > now()
+        AND o.status = 'pending' AND o.expires_at > now() AND e.status = 'published'
       RETURNING ${tx(ORDER_COLUMNS.map((column) => `o.${column}`))}, e.org_id`;
     // Unreachable while the order row is locked; throwing rolls everything back.
     if (!orderRow) throw new Error("order payment transition failed under lock");
