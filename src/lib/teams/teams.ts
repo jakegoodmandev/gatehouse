@@ -231,7 +231,7 @@ export async function deleteTeam(
       return { ok: true };
     });
   } catch (error) {
-    if ((error as { code?: unknown }).code === FOREIGN_KEY_VIOLATION) {
+    if (error instanceof Error && "code" in error && error.code === FOREIGN_KEY_VIOLATION) {
       return { ok: false, code: "team_not_empty" };
     }
     throw error;

@@ -29,19 +29,6 @@ export const teamRoutes = new Hono<MemberEnv>();
 
 const looseBody = z.looseObject({});
 
-/** A parent team id from the body: a UUID, null (root), or "missing" for a string naming nothing. */
-function parentField(value: unknown): string | null | "missing" {
-  if (value === null) return null;
-  if (typeof value === "string") return parseId(value) ?? "missing";
-  throw new ApiError("validation_error", "parent_team_id must be a team id or null.");
-}
-
-/** The name, or null when invalid (the lib reports it after the 403 check). */
-const nameField = (value: unknown): string | null => {
-  const parsed = nameSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-};
-
 const TEAM_ERRORS: Record<TeamChangeFailure, () => ApiError> = {
   not_found: () => new ApiError("not_found", "Team not found."),
   parent_not_found: () => new ApiError("not_found", "Parent team not found."),
@@ -53,10 +40,26 @@ const TEAM_ERRORS: Record<TeamChangeFailure, () => ApiError> = {
   team_too_deep: () => new ApiError("team_too_deep", "Teams nest at most 5 levels deep."),
 };
 
+/** A parent team id from the body: a UUID or null (root). A non-UUID string names no team: 404. */
+function parentField(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value === "string") {
+    const id = parseId(value);
+    if (!id) throw TEAM_ERRORS.parent_not_found();
+    return id;
+  }
+  throw new ApiError("validation_error", "parent_team_id must be a team id or null.");
+}
+
+/** The name, or null when invalid (the lib reports it after the 403 check). */
+const nameField = (value: unknown): string | null => {
+  const parsed = nameSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
 teamRoutes.post("/orgs/:orgId/teams", async (c) => {
   const body = await readJson(c.req.raw, looseBody);
   const parent = parentField(body.parent_team_id ?? null);
-  if (parent === "missing") throw TEAM_ERRORS.parent_not_found();
   const result = await createTeam(c.var.orgId, c.var.user.id, {
     name: nameField(body.name),
     parentTeamId: parent,
@@ -86,7 +89,6 @@ teamRoutes.patch("/orgs/:orgId/teams/:teamId", async (c) => {
     throw new ApiError("validation_error", "Send name, parent_team_id or both.");
   }
   const parent = body.parent_team_id === undefined ? undefined : parentField(body.parent_team_id);
-  if (parent === "missing") throw TEAM_ERRORS.parent_not_found();
   const result = await updateTeam(c.var.orgId, c.var.user.id, teamId, {
     name: body.name === undefined ? undefined : nameField(body.name),
     parentTeamId: parent,

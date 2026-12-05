@@ -28,7 +28,7 @@ describe("POST /api/orgs/:orgId/teams", () => {
     const list = await api(`/api/orgs/${orgId}/teams`, authed(owner.token));
     expect(list.status).toBe(200);
     expect(list.body).toEqual({
-      items: [(response.body as { team: unknown }).team],
+      items: [z.object({ team: z.unknown() }).parse(response.body).team],
       next_cursor: null,
     });
   });
