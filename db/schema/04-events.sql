@@ -18,3 +18,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 -- The org's event list pages.
 CREATE INDEX IF NOT EXISTS events_org_page_idx ON events (org_id, created_at, id);
+
+-- The public list of published events, across orgs and per org.
+CREATE INDEX IF NOT EXISTS events_published_page_idx ON events (created_at, id)
+  WHERE status = 'published';

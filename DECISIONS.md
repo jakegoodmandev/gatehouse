@@ -75,6 +75,17 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **PATCH validates before it checks state**: an invalid edit to a cancelled event is 400, a valid one is 409 `event_cancelled` (400 → 409). Edits lock the event row, so concurrent edits of each end can't leave it ending before it starts.
 - **Local times are the source of truth.** Changing only `timezone` re-reads the stored local times in the new zone, recomputes UTC and checks DST again, so it can return `invalid_local_time`.
 
+## Ticket types and publishing
+
+- **Ticket type objects are `{id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, remaining, created_at}`**, listed oldest first. `name` follows the name rule (trimmed, 1 to 200 characters).
+- **`sales_start` and `sales_end` are read as UTC when they carry no offset**; `Z` and offsets are accepted too (seconds and fractions optional), and they come back as UTC with `Z`. A UTC year outside 1900 to 9998 is 400, matching event times. `null` (or omitting it) leaves that end of the window unset: no `sales_start` means sales open as soon as the event is published, and no `sales_end` means sales close when the event starts. PATCH with `null` clears a bound. When both are set, `sales_end` must be after `sales_start` (400), checked against the stored other end on PATCH. A window ending after the event starts is allowed: sales close at the start anyway.
+- **Ticket type checks run 404 → 400 → 409**: the event and the ticket type must exist in the org before the body is read, and an invalid change to a cancelled event's ticket type is 400, a valid one 409 `event_cancelled`.
+- **Ticket types can be added to and edited on published events.** Only cancellation freezes them.
+- **Publishing and cancelling lock the event row**; ticket type changes take a share lock on it, so a publish never races the first ticket type and nothing changes a ticket type after its event is cancelled.
+- **Cancelling a cancelled event is 409 `event_cancelled`**, as the spec says. Concurrent cancels are one conditional update each, so exactly one gets 200.
+- **The Event Scope seam exists before Teams do.** `requireMember` resolves `c.var.eventScope` once per request, org routes find events only through `orgEvent()` → `findEventInScope`, and org lists add `coveredEventsCondition`. `getOrgEvent` is gone, so a route can't bypass the seam. Until #25, every Member covers every event, Owners lead everywhere and Staff lead nowhere, so "sees everything" never means "leads everything".
+- **The public routes ignore any `Authorization` header**, so a member sees drafts only through the org routes. `?org=` with an unknown or malformed slug gives an empty list.
+
 ## Webhooks
 
 - **A URL blocked at delivery time is a failed attempt.** It's recorded with `status_code: null` and follows the normal backoff, up to 5 attempts.
