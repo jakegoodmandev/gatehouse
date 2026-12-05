@@ -42,7 +42,7 @@ export const approvedCard = (cardNumber: string) =>
  *    passing since step 2 is still 409; then the held units of each Ticket Type move to
  *    `sold` (types locked in id order, after the order: see `expire_overdue_orders`), one
  *    Ticket is issued per unit at its item's locked-in price, and one `payment` ledger
- *    entry is written for the total.
+ *    entry is written for the total, and `order.paid` is queued for the org's Webhooks.
  */
 export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
   return db().begin(async (tx): Promise<PayOrderResult> => {
@@ -98,6 +98,10 @@ export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
       INSERT INTO ledger_entries (org_id, order_id, type, amount_cents)
       VALUES (${orderRow.org_id}, ${orderRow.id}, 'payment', ${orderRow.total_cents})`;
 
-    return { ok: true, body: { order: toOrder(orderRow, items), tickets } };
+    const order = toOrder(orderRow, items);
+    // In this transaction, so the Delivery exists exactly when the payment does (ADR 0002).
+    await tx`SELECT enqueue_webhook_deliveries(${orderRow.org_id}, ${orderRow.event_id},
+      'order.paid', ${tx.json({ order })})`;
+    return { ok: true, body: { order, tickets } };
   });
 }

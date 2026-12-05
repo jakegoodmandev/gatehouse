@@ -8,6 +8,7 @@ import { purgeStaleAuthRows } from "./lib/auth/login.ts";
 import { warmDummyHash } from "./lib/auth/passwords.ts";
 import { errorFields, sweepOverdueOrders } from "./lib/orders/expire-orders.ts";
 import { setCursorKey } from "./lib/pagination.ts";
+import { startDeliveryWorker } from "./lib/webhooks/worker.ts";
 
 const env = config();
 const sql = db();
@@ -22,6 +23,8 @@ const purgeTimer = setInterval(() => {
     console.error(JSON.stringify({ level: "error", msg: "auth_purge_failed", error: name }));
   });
 }, 60_000);
+
+const deliveryWorker = startDeliveryWorker();
 
 // Expires overdue orders every second; a slow sweep is never overlapped by the next one.
 let sweeping = false;
@@ -47,6 +50,7 @@ async function shutdown(): Promise<void> {
   clearInterval(purgeTimer);
   clearInterval(sweepTimer);
   await server.stop();
+  await deliveryWorker.stop();
   await sql.end({ timeout: 5 });
   process.exit(0);
 }

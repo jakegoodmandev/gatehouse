@@ -117,7 +117,8 @@ type TicketTypeRow = {
  * 3. `expire_overdue_orders` locks every ticket type of the event in id order and
  *    releases overdue holds, so the counters equal the real Holds when read below.
  * 4. Lines are checked (400s), then the sales window and stock (409s); the claims are
- *    conditional updates in id order. A $0 order goes straight to `sold` and gets tickets.
+ *    conditional updates in id order. A $0 order goes straight to `sold`, gets tickets
+ *    and queues `order.paid`.
  * 5. The response is stored under the key in the same transaction, so failures (which
  *    return before anything is written) never use up a key.
  */
@@ -132,8 +133,8 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     const stored = await lookupStoredOrder(tx, input.buyer.id, input.idempotencyKey, hash);
     if (stored) return stored;
 
-    const [event] = await tx<{ status: string; started: boolean }[]>`
-      SELECT status, starts_at <= now() AS started FROM events
+    const [event] = await tx<{ org_id: string; status: string; started: boolean }[]>`
+      SELECT org_id, status, starts_at <= now() AS started FROM events
       WHERE id = ${input.eventId} FOR SHARE`;
     if (event?.status !== "published") return { ok: false, code: "not_found" };
 
@@ -216,6 +217,11 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
     }
 
     const body: OrderResponse = { order: toOrder(orderRow, items), tickets };
+    if (free) {
+      // A $0 order is paid on creation, so it fires `order.paid` like any payment.
+      await tx`SELECT enqueue_webhook_deliveries(${event.org_id}, ${input.eventId},
+        'order.paid', ${tx.json({ order: body.order })})`;
+    }
     const json = JSON.stringify(body);
     await tx`
       INSERT INTO idempotency_keys (user_id, endpoint, key, request_hash, status_code, response)
