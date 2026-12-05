@@ -214,3 +214,131 @@ describe("DELETE a team with events", () => {
     expect(response.body).toMatchObject({ error: { code: "team_not_empty" } });
   });
 });
+
+describe("team_id on PATCH (moving an event)", () => {
+  /** torontoOrg plus Vancouver (a second root team) and a Lead of both Music and Sports. */
+  async function movingOrg() {
+    const org = await torontoOrg();
+    const vancouver = await createdTeamId(org.orgId, org.owner.token, null, "Vancouver");
+    const twoTeamLead = await registeredUser("Lead");
+    await api(
+      `/api/orgs/${org.orgId}/members`,
+      jsonRequest("POST", { email: twoTeamLead.email, role: "staff" }, org.owner.token),
+    );
+    await joinTeam(org.orgId, org.teams.music, org.owner.token, twoTeamLead.id, "lead");
+    await joinTeam(org.orgId, org.teams.sports, org.owner.token, twoTeamLead.id, "lead");
+    return { ...org, vancouver, twoTeamLead };
+  }
+
+  const teamOf = async (orgId: string, eventId: string, token: string) =>
+    eventBody.parse((await readEvent(orgId, eventId, token)).body).event.team_id;
+
+  it("lets an Owner move an event anywhere, to no team and back", async () => {
+    const { owner, orgId, events, teams, vancouver } = await movingOrg();
+    const moved = await updateEvent(orgId, events.music, owner.token, { team_id: vancouver });
+    expect(moved.status).toBe(200);
+    expect(eventBody.parse(moved.body).event.team_id).toBe(vancouver);
+    expect((await updateEvent(orgId, events.music, owner.token, { team_id: null })).status).toBe(
+      200,
+    );
+    expect(await teamOf(orgId, events.music, owner.token)).toBeNull();
+    const back = await updateEvent(orgId, events.music, owner.token, { team_id: teams.music });
+    expect(back.status).toBe(200);
+  });
+
+  it("lets a Lead of both the current and the new team move an event", async () => {
+    const { owner, orgId, events, teams, people, twoTeamLead } = await movingOrg();
+    const moved = await updateEvent(orgId, events.music, twoTeamLead.token, {
+      team_id: teams.sports,
+    });
+    expect(moved.status).toBe(200);
+    expect(await teamOf(orgId, events.music, owner.token)).toBe(teams.sports);
+    // The Toronto Lead leads both through the subtree.
+    const back = await updateEvent(orgId, events.music, people.torontoLead.token, {
+      team_id: teams.toronto,
+    });
+    expect(back.status).toBe(200);
+  });
+
+  it("refuses a move with 403 to anyone else who can see the event", async () => {
+    const { owner, orgId, events, teams, people, twoTeamLead, vancouver } = await movingOrg();
+    const move = (token: string, eventId: string, teamId: string | null) =>
+      updateEvent(orgId, eventId, token, { team_id: teamId });
+    // A Team Member, and Unscoped Staff (who lead nothing).
+    expect((await move(people.music.token, events.music, teams.sports)).status).toBe(403);
+    expect((await move(people.unscoped.token, events.music, teams.sports)).status).toBe(403);
+    // A Lead of the current team but not the new one.
+    expect((await move(twoTeamLead.token, events.music, vancouver)).status).toBe(403);
+    // A Lead can't move an event to no team, or out of no team.
+    expect((await move(twoTeamLead.token, events.music, null)).status).toBe(403);
+    expect((await move(twoTeamLead.token, events.none, teams.music)).status).toBe(403);
+    expect(await teamOf(orgId, events.music, owner.token)).toBe(teams.music);
+    expect(await teamOf(orgId, events.none, owner.token)).toBeNull();
+  });
+
+  it("isn't a move when the event's current team_id is sent again", async () => {
+    const { orgId, events, teams, people } = await movingOrg();
+    const same = await updateEvent(orgId, events.music, people.music.token, {
+      team_id: teams.music,
+      title: "Renamed",
+    });
+    expect(same.status).toBe(200);
+    const none = await updateEvent(orgId, events.none, people.music.token, { team_id: null });
+    expect(none.status).toBe(200);
+  });
+
+  it("checks 404 for the team, then 403, then 400, then 409 event_cancelled", async () => {
+    const { owner, orgId, events, teams, people } = await movingOrg();
+    const other = await orgWithOwner();
+    const otherTeam = await createdTeamId(other.orgId, other.owner.token);
+    for (const teamId of [randomUUID(), "nope", otherTeam]) {
+      const response = await updateEvent(orgId, events.music, people.music.token, {
+        team_id: teamId,
+        title: "",
+      });
+      expect(response.status).toBe(404);
+    }
+    const forbidden = await updateEvent(orgId, events.music, people.music.token, {
+      team_id: teams.sports,
+      title: "",
+    });
+    expect(forbidden.status).toBe(403);
+    const nonString = await updateEvent(orgId, events.music, owner.token, { team_id: 7 });
+    expect(nonString.status).toBe(400);
+    expect((await eventAction(orgId, events.music, "cancel", owner.token)).status).toBe(200);
+    const cancelledForbidden = await updateEvent(orgId, events.music, people.music.token, {
+      team_id: teams.sports,
+    });
+    expect(cancelledForbidden.status).toBe(403);
+    const cancelled = await updateEvent(orgId, events.music, owner.token, {
+      team_id: teams.sports,
+    });
+    expect(cancelled.status).toBe(409);
+    expect(cancelled.body).toMatchObject({ error: { code: "event_cancelled" } });
+  });
+
+  it("allows null only for team_id: other fields set to null are 400", async () => {
+    const { owner, orgId, events } = await movingOrg();
+    const response = await updateEvent(orgId, events.music, owner.token, { title: null });
+    expect(response.status).toBe(400);
+  });
+
+  it("settles a team deleted while an event moves onto it: 404, or the delete is 409", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const eventId = await createdEventId(orgId, owner.token);
+    const outcomes = [];
+    for (let i = 0; i < 10; i++) {
+      const teamId = await createdTeamId(orgId, owner.token);
+      const [moved, deleted] = await Promise.all([
+        updateEvent(orgId, eventId, owner.token, { team_id: teamId }),
+        deleteTeam(orgId, teamId, owner.token),
+      ]);
+      outcomes.push(`${moved.status}/${deleted.status}`);
+      if (moved.status === 200) {
+        await updateEvent(orgId, eventId, owner.token, { team_id: null });
+        await deleteTeam(orgId, teamId, owner.token);
+      }
+    }
+    for (const outcome of outcomes) expect(["200/409", "404/204"]).toContain(outcome);
+  });
+});

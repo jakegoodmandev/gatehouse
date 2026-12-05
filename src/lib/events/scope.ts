@@ -50,3 +50,16 @@ export function coveredEventsCondition(
 export function coversTeam(scope: EventScope, teamId: string | null): boolean {
   return teamId === null || scope.covered === "all" || scope.covered.includes(teamId);
 }
+
+const leadsTeam = (scope: EventScope, teamId: string) =>
+  scope.led === "all" || scope.led.includes(teamId);
+
+/**
+ * Whether the scope may change an event's team from `from` to `to`. Sending the current team
+ * again isn't a move. Otherwise it needs every team (an Owner), or leading both teams, so a
+ * Lead can't move an event to or out of no team, which nobody leads.
+ */
+export function mayMoveEvent(scope: EventScope, from: string | null, to: string | null): boolean {
+  if (from === to || scope.led === "all") return true;
+  return from !== null && to !== null && leadsTeam(scope, from) && leadsTeam(scope, to);
+}

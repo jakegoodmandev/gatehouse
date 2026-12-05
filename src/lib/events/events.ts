@@ -2,7 +2,7 @@ import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 import { toUtc } from "./local-time.ts";
-import { coveredEventsCondition, type EventScope } from "./scope.ts";
+import { coveredEventsCondition, coversTeam, type EventScope, mayMoveEvent } from "./scope.ts";
 
 export type EventStatus = "draft" | "published" | "cancelled";
 
@@ -170,52 +170,69 @@ export async function findEventInScope(
   return row ? toEvent(row) : null;
 }
 
-export type UpdateEventInput = Partial<CreateEventInput>;
+export type UpdateEventInput = Partial<Omit<CreateEventInput, "team_id">> & {
+  team_id?: string | null;
+};
 
 export type UpdateEventResult =
   | { ok: true; event: Event }
-  | { ok: false; code: ScheduleFailure | "not_found" | "event_cancelled" };
+  | {
+      ok: false;
+      code: ScheduleFailure | "not_found" | "forbidden" | "team_not_found" | "event_cancelled";
+    };
 
 /**
- * Changes only the fields given. The schedule is re-resolved from the merged local times
- * and zone, so changing only `timezone` re-reads the stored local times (and can hit a DST
- * gap). The row is locked so concurrent edits of each end can't leave ends before starts.
+ * Changes only the fields given, on behalf of a caller with this Event Scope. The schedule
+ * is re-resolved from the merged local times and zone, so changing only `timezone` re-reads
+ * the stored local times (and can hit a DST gap). The row is locked so concurrent edits of
+ * each end can't leave ends before starts, and so scope and the right to move the event to
+ * `team_id` are judged against its team as it is now. A team deleted while the event moves
+ * onto it trips the foreign key and is `team_not_found`.
  */
 export async function updateEvent(
+  scope: EventScope,
   orgId: string,
   eventId: string,
   input: UpdateEventInput,
 ): Promise<UpdateEventResult> {
-  return db().begin(async (tx): Promise<UpdateEventResult> => {
-    const [current] = await tx<EventRow[]>`
-      SELECT ${tx(EVENT_COLUMNS)} FROM events
-      WHERE id = ${eventId} AND org_id = ${orgId}
-      FOR UPDATE`;
-    if (!current) return { ok: false, code: "not_found" };
-    const resolved = resolveSchedule({
-      timezone: input.timezone ?? current.timezone,
-      starts_at_local: input.starts_at_local ?? current.starts_at_local,
-      ends_at_local: input.ends_at_local ?? current.ends_at_local,
+  try {
+    return await db().begin(async (tx): Promise<UpdateEventResult> => {
+      const [current] = await tx<EventRow[]>`
+        SELECT ${tx(EVENT_COLUMNS)} FROM events
+        WHERE id = ${eventId} AND org_id = ${orgId}
+        FOR UPDATE`;
+      if (!current || !coversTeam(scope, current.team_id)) return { ok: false, code: "not_found" };
+      const teamId = input.team_id === undefined ? current.team_id : input.team_id;
+      if (!mayMoveEvent(scope, current.team_id, teamId)) return { ok: false, code: "forbidden" };
+      const resolved = resolveSchedule({
+        timezone: input.timezone ?? current.timezone,
+        starts_at_local: input.starts_at_local ?? current.starts_at_local,
+        ends_at_local: input.ends_at_local ?? current.ends_at_local,
+      });
+      // 400 before 409: the input is checked before the event's state.
+      if (!resolved.ok) return resolved;
+      if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
+      const s = resolved.schedule;
+      const [row] = await tx<EventRow[]>`
+        UPDATE events SET
+          title = ${input.title ?? current.title},
+          description = ${input.description ?? current.description},
+          timezone = ${s.timezone},
+          starts_at_local = ${s.starts_at_local},
+          ends_at_local = ${s.ends_at_local},
+          starts_at = ${s.starts_at},
+          ends_at = ${s.ends_at},
+          team_id = ${teamId},
+          updated_at = now()
+        WHERE id = ${eventId}
+        RETURNING ${tx(EVENT_COLUMNS)}`;
+      if (!row) throw new Error("locked event disappeared");
+      return { ok: true, event: toEvent(row) };
     });
-    // 400 before 409: the input is checked before the event's state.
-    if (!resolved.ok) return resolved;
-    if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
-    const s = resolved.schedule;
-    const [row] = await tx<EventRow[]>`
-      UPDATE events SET
-        title = ${input.title ?? current.title},
-        description = ${input.description ?? current.description},
-        timezone = ${s.timezone},
-        starts_at_local = ${s.starts_at_local},
-        ends_at_local = ${s.ends_at_local},
-        starts_at = ${s.starts_at},
-        ends_at = ${s.ends_at},
-        updated_at = now()
-      WHERE id = ${eventId}
-      RETURNING ${tx(EVENT_COLUMNS)}`;
-    if (!row) throw new Error("locked event disappeared");
-    return { ok: true, event: toEvent(row) };
-  });
+  } catch (error) {
+    if (isMissingTeam(error)) return { ok: false, code: "team_not_found" };
+    throw error;
+  }
 }
 
 export type PublishEventResult =

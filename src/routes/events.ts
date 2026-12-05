@@ -11,7 +11,7 @@ import {
   updateEvent,
 } from "../lib/events/events.ts";
 import { listTicketTypes } from "../lib/events/ticket-types.ts";
-import { coversTeam } from "../lib/events/scope.ts";
+import { coversTeam, mayMoveEvent } from "../lib/events/scope.ts";
 import { readJson, validateBody } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
 import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
@@ -100,17 +100,31 @@ const updateEventBody = createEventBody
 
 orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
   const event = await orgEvent(c);
-  const body = await readJson(c.req.raw, updateEventBody);
-  const result = await updateEvent(c.var.orgId, event.id, body);
+  const raw = await readJson(c.req.raw, looseBody);
+  // team_id is judged first: an unknown team is 404 and a move the caller may not make is
+  // 403, both before the other fields' 400. The lib checks the move again under its lock.
+  const teamId = raw.team_id === undefined ? undefined : await teamField(c, raw.team_id);
+  if (teamId !== undefined && !mayMoveEvent(c.var.eventScope, event.team_id, teamId)) {
+    throw moveForbidden();
+  }
+  const body = validateBody(updateEventBody, raw);
+  const result = await updateEvent(c.var.eventScope, c.var.orgId, event.id, {
+    ...body,
+    team_id: teamId,
+  });
   if (!result.ok) {
     if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
+    if (result.code === "forbidden") throw moveForbidden();
     if (result.code === "event_cancelled") {
       throw new ApiError("event_cancelled", "This event is cancelled.");
     }
-    throw scheduleError(result.code);
+    throw eventError(result.code);
   }
   return c.json({ event: result.event });
 });
+
+const moveForbidden = () =>
+  new ApiError("forbidden", "Only an owner, or a lead of both teams, can move this event.");
 
 orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
   const event = await orgEvent(c);
