@@ -309,8 +309,19 @@ describe("DELETE /api/orgs/{orgId}/members/{userId}", () => {
         removeMember(orgId, member.id, owner.token),
         removeMember(orgId, owner.id, member.token),
       ]);
-      const statuses = responses.map((r) => r.status).toSorted((a, b) => a - b);
-      expect(statuses).toEqual([204, 409]);
+      // The loser gets 409 if it passed the membership check before the winner committed,
+      // otherwise 404: it is no longer a Member (DECISIONS.md).
+      const winner = responses.findIndex((r) => r.status === 204);
+      const loser = responses[1 - winner];
+      expect(winner).not.toBe(-1);
+      expect(loser?.body).toMatchObject({
+        error: { code: loser?.status === 404 ? "not_found" : "last_owner" },
+      });
+      expect([404, 409]).toContain(loser?.status);
+
+      const survivor = winner === 0 ? owner : member;
+      const members = await api(`/api/orgs/${orgId}/members`, authed(survivor.token));
+      expect(memberRoles.parse(members.body).items.map((m) => m.role)).toEqual(["owner"]);
     }
   });
 

@@ -31,9 +31,12 @@ export async function sweepOverdueOrders(): Promise<number> {
   return expired;
 }
 
-/** What a sweep failure log says: the error's class, message and Postgres code, if any. */
-export function errorFields(error: unknown): { error: string; message?: string; code?: string } {
+/**
+ * What a sweep failure log says: the error's class and Postgres code, if any. Never the
+ * message, which can carry data values.
+ */
+export function errorFields(error: unknown): { error: string; code?: string } {
   if (!(error instanceof Error)) return { error: typeof error };
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return { error: error.name, message: error.message, ...(code ? { code } : {}) };
+  return { error: error.name, ...(code ? { code } : {}) };
 }

@@ -14,11 +14,12 @@ CREATE TABLE IF NOT EXISTS orders (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- The buyer's order list pages.
 -- The event's org, copied on insert so the org's order list pages off one index instead of
 -- joining every order to its event. Events never change org. No foreign key: the event's
 -- already covers deletes, and one would make every order insert share-lock the org row.
+-- Volumes created before the key was dropped still have it.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS org_id uuid;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_org_id_fkey;
 
 CREATE OR REPLACE FUNCTION orders_set_org_id() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -36,6 +37,7 @@ UPDATE orders o SET org_id = e.org_id FROM events e WHERE o.org_id IS NULL AND e
 ALTER TABLE orders ALTER COLUMN org_id SET NOT NULL;
 
 CREATE INDEX IF NOT EXISTS orders_org_page_idx ON orders (org_id, created_at, id);
+-- The buyer's order list pages.
 CREATE INDEX IF NOT EXISTS orders_user_page_idx ON orders (user_id, created_at, id);
 -- The org's order list pages, by event.
 CREATE INDEX IF NOT EXISTS orders_event_page_idx ON orders (event_id, created_at, id);
