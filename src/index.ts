@@ -6,7 +6,7 @@ import { db } from "./db/client.ts";
 import { applySchema, waitForDatabase } from "./db/migrate.ts";
 import { purgeStaleAuthRows } from "./lib/auth/login.ts";
 import { warmDummyHash } from "./lib/auth/passwords.ts";
-import { sweepOverdueOrders } from "./lib/orders/expire-orders.ts";
+import { errorFields, sweepOverdueOrders } from "./lib/orders/expire-orders.ts";
 import { setCursorKey } from "./lib/pagination.ts";
 
 const env = config();
@@ -30,8 +30,9 @@ const sweepTimer = setInterval(() => {
   sweeping = true;
   sweepOverdueOrders()
     .catch((error: unknown) => {
-      const name = error instanceof Error ? error.name : typeof error;
-      console.error(JSON.stringify({ level: "error", msg: "order_sweep_failed", error: name }));
+      console.error(
+        JSON.stringify({ level: "error", msg: "order_sweep_failed", ...errorFields(error) }),
+      );
     })
     .finally(() => {
       sweeping = false;

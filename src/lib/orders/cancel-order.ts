@@ -10,7 +10,9 @@ export type CancelOrderResult =
  * The buyer cancels a pending Order in one transaction, releasing its Hold (a Release):
  *
  * 1. The conditional transition `pending → cancelled` (`WHERE status = 'pending' AND
- *    expires_at > now()`) locks the order row and is the guard: a paid, cancelled or
+ *    expires_at > clock_timestamp()`) locks the order row and is the guard. The clock is
+ *    read after any wait for the row lock, not at transaction start, so a cancel queued
+ *    behind a payment can't land after the deadline: a paid, cancelled or
  *    expired order, or one past `expires_at` that still shows pending, is 409
  *    `invalid_order_state`. Concurrent cancels and payments of one order wait on the row
  *    lock; only the first wins.
@@ -22,7 +24,7 @@ export async function cancelOrder(orderId: string, buyerId: string): Promise<Can
     const [orderRow] = await tx<OrderRow[]>`
       UPDATE orders SET status = 'cancelled', updated_at = now()
       WHERE id = ${orderId} AND user_id = ${buyerId}
-        AND status = 'pending' AND expires_at > now()
+        AND status = 'pending' AND expires_at > clock_timestamp()
       RETURNING ${tx(ORDER_COLUMNS)}`;
     if (!orderRow) {
       const [exists] =

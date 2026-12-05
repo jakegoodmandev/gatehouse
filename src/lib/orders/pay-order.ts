@@ -32,6 +32,7 @@ export const approvedCard = (cardNumber: string) =>
  *
  * 1. Locks the order row, so concurrent payments of one order run one at a time.
  * 2. The order must be `pending` and not past `expires_at` (409 `invalid_order_state`),
+ *    by the clock after the row lock is granted, not at transaction start,
  *    checked before the card, so a declined card on a paid order is still 409.
  * 3. A declined card changes nothing (402), and the order stays pending.
  * 4. The conditional transition `pending → paid` (`WHERE status = 'pending' AND
@@ -43,7 +44,7 @@ export const approvedCard = (cardNumber: string) =>
 export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
   return db().begin(async (tx): Promise<PayOrderResult> => {
     const [current] = await tx<{ status: string; overdue: boolean }[]>`
-      SELECT status, expires_at <= now() AS overdue FROM orders
+      SELECT status, expires_at <= clock_timestamp() AS overdue FROM orders
       WHERE id = ${input.orderId} AND user_id = ${input.buyer.id}
       FOR UPDATE`;
     if (!current) return { ok: false, code: "not_found" };
