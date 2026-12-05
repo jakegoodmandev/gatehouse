@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 /** Order statuses, as the spec names them. */
 export type OrderStatus =
   "pending" | "paid" | "cancelled" | "expired" | "partially_refunded" | "refunded";
@@ -88,3 +90,9 @@ export const TICKET_COLUMNS = [
 export function toTicket(row: TicketRow): Ticket {
   return { ...row, created_at: row.created_at.toISOString() };
 }
+
+/** The `{order, tickets}` body of order creation, payment and `GET /orders/{id}`. */
+export type OrderResponse = { order: Order; tickets: Ticket[] };
+
+/** A ticket code: 144 random bits, base64url (24 characters). */
+export const newTicketCode = () => randomBytes(18).toString("base64url");

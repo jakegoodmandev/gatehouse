@@ -40,6 +40,7 @@ export const orderBody = z.object({
     status: z.string(),
     total_cents: z.number(),
     expires_at: z.string(),
+    card_last4: z.string().nullable(),
     items: z.array(
       z.object({ ticket_type_id: z.string(), quantity: z.number(), unit_price_cents: z.number() }),
     ),
@@ -48,8 +49,11 @@ export const orderBody = z.object({
   tickets: z.array(
     z.object({
       id: z.string(),
+      order_id: z.string().nullable(),
+      event_id: z.string(),
       ticket_type_id: z.string(),
       holder_email: z.string(),
+      holder_name: z.string(),
       code: z.string(),
       status: z.string(),
       price_cents: z.number(),
@@ -96,3 +100,28 @@ export function pair(ids: readonly string[]): [string, string] {
   if (!first || !second) throw new Error("expected two ticket types");
   return [first, second];
 }
+
+export const GOOD_CARD = "4242424242424242";
+export const DECLINED_CARD = "4000000000000002";
+
+/** POST /orders/{orderId}/pay with the given body. */
+export const payOrder = (orderId: string, token: string | null, body: unknown) =>
+  api(`/api/orders/${orderId}/pay`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+/** Creates an order with the given body and returns its id. */
+export async function createdOrderId(eventId: string, token: string, body: unknown) {
+  const response = await createOrder(eventId, token, body);
+  if (response.status !== 201) throw new Error(`create order failed: ${response.status}`);
+  return orderBody.parse(response.body).order.id;
+}
+
+/** GET /orders/{orderId}. */
+export const getOrder = (orderId: string, token: string | null) =>
+  api(`/api/orders/${orderId}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});

@@ -1,10 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { config } from "../../config.ts";
 import { db } from "../../db/client.ts";
 import {
-  type Order,
+  newTicketCode,
   ORDER_COLUMNS,
   type OrderItem,
+  type OrderResponse,
   type OrderRow,
   type Ticket,
   TICKET_COLUMNS,
@@ -25,8 +26,6 @@ export type CreateOrderInput = {
   /** Request lines, ticket type ids lowercase. Lines for the same type may repeat. */
   lines: OrderLine[];
 };
-
-export type OrderResponse = { order: Order; tickets: Ticket[] };
 
 export type CreateOrderFailure =
   | "not_found"
@@ -60,9 +59,6 @@ export function requestHash(eventId: string, merged: readonly OrderLine[]): stri
     .update(JSON.stringify({ event_id: eventId, items }))
     .digest("hex");
 }
-
-/** A ticket code: 144 random bits, base64url (24 characters). */
-const newTicketCode = () => randomBytes(18).toString("base64url");
 
 type TicketTypeRow = {
   id: string;
