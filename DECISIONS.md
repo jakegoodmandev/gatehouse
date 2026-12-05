@@ -78,7 +78,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 ## Ticket types and publishing
 
 - **Ticket type objects are `{id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, remaining, created_at}`**, listed oldest first. `name` follows the name rule (trimmed, 1 to 200 characters).
-- **`sales_start` and `sales_end` need a `Z` or an offset** and come back as UTC with `Z`; a time with no offset is 400. `null` (or omitting it) means no bound, and PATCH with `null` clears a bound. When both are set, `sales_end` must be after `sales_start` (400), checked against the stored other end on PATCH. A window ending after the event starts is allowed: sales close at the start anyway.
+- **`sales_start` and `sales_end` need a `Z` or an offset** (seconds and fractions optional) and come back as UTC with `Z`; a time with no offset is 400, and so is a UTC year outside 1900 to 9998, matching event times. `null` (or omitting it) means no bound, and PATCH with `null` clears a bound. When both are set, `sales_end` must be after `sales_start` (400), checked against the stored other end on PATCH. A window ending after the event starts is allowed: sales close at the start anyway.
 - **Ticket type checks run 404 → 400 → 409**: the event and the ticket type must exist in the org before the body is read, and an invalid change to a cancelled event's ticket type is 400, a valid one 409 `event_cancelled`.
 - **Ticket types can be added to and edited on published events.** Only cancellation freezes them.
 - **Publishing and cancelling lock the event row**; ticket type changes take a share lock on it, so a publish never races the first ticket type and nothing changes a ticket type after its event is cancelled.

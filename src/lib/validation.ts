@@ -88,7 +88,20 @@ export const priceCentsSchema = z.number().int().min(0).max(100_000_000);
 export const quantitySchema = z.number().int().min(1).max(1_000_000);
 export const maxPerOrderSchema = z.number().int().min(1).max(1000);
 
-/** A timestamp with `Z` or an offset, returned as UTC ISO with `Z`. */
-export const utcTimestampSchema = z.iso
-  .datetime({ offset: true })
-  .transform((value) => new Date(value).toISOString());
+const isoTimestamp = z.iso.datetime({ offset: true });
+
+/**
+ * A timestamp with `Z` or an offset, seconds optional, returned as UTC ISO with `Z`. The UTC
+ * year must be 1900 to 9998, like event times, so Postgres always accepts it.
+ */
+export const utcTimestampSchema = z.string().transform((value, ctx) => {
+  // Zod requires seconds; `2027-05-01T10:00Z` gets `:00` before the zone.
+  const withSeconds = value.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?=Z|[+-])/, "$1:00");
+  if (isoTimestamp.safeParse(withSeconds).success) {
+    const utc = new Date(withSeconds).toISOString();
+    const year = Number(utc.slice(0, 4));
+    if (/^\d{4}-/.test(utc) && year >= 1900 && year <= 9998) return utc;
+  }
+  ctx.addIssue({ code: "custom", message: "Use a UTC timestamp like 2027-05-01T10:00:00Z." });
+  return z.NEVER;
+});

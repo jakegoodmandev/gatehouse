@@ -217,6 +217,8 @@ export type CancelEventResult =
 /**
  * Cancels a draft or published Event, permanently. A second cancel is `event_cancelled`.
  * The conditional update makes concurrent cancels race safely: exactly one wins.
+ * TODO(#14): the cascade (void tickets, refunds, cancel pending orders, clear the waitlist,
+ * `event.cancelled`) joins this transaction once orders, tickets and webhooks exist.
  */
 export async function cancelEvent(orgId: string, eventId: string): Promise<CancelEventResult> {
   return db().begin(async (tx): Promise<CancelEventResult> => {
