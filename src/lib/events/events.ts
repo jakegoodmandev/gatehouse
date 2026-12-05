@@ -380,9 +380,10 @@ export async function cancelEvent(
       }
     }
 
+    const byOrder = Map.groupBy(tickets, (t) => t.order_id);
     for (const order of orders) {
       if (order.status === "pending") continue;
-      const refunded = tickets.filter((t) => t.order_id === order.id);
+      const refunded = byOrder.get(order.id) ?? [];
       await writeRefund(
         tx,
         order.id,
@@ -391,7 +392,7 @@ export async function cancelEvent(
       );
     }
 
-    const comps = tickets.filter((t) => t.order_id === null);
+    const comps = byOrder.get(null) ?? [];
     if (comps.length > 0) {
       await tx`
         UPDATE tickets SET status = 'void', updated_at = now()

@@ -12,6 +12,7 @@ import {
   oneLine,
   onSale,
   orderBody,
+  pair,
   payOrder,
 } from "./test/orders.ts";
 import { canDeliver, startReceiver } from "./test/receiver.ts";
@@ -33,6 +34,9 @@ async function ledgerOf(orgId: string, token: string) {
 /** `sold/held` of a ticket type, straight from the database. */
 const inventoryOf = (ticketTypeId: string) =>
   psql(`SELECT sold || '/' || held FROM ticket_types WHERE id = '${ticketTypeId}'`);
+
+/** An order's status as stored, not as order views show it. */
+const statusOf = (orderId: string) => psql(`SELECT status FROM orders WHERE id = '${orderId}'`);
 
 const waitlistLength = (ticketTypeId: string) =>
   psql(`SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = '${ticketTypeId}'`);
@@ -140,6 +144,29 @@ describe("cancelling an event with pending orders and a waitlist", () => {
     expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
     const paying = await payOrder(pendingId, holder.token, { card_number: GOOD_CARD });
     expect(paying.status).toBe(409);
+  });
+
+  it("releases holds across ticket types, and an overdue order ends expired, not cancelled", async () => {
+    const sale = await onSale({ price_cents: 400 }, { price_cents: 600 });
+    const [first, second] = pair(sale.ticketTypeIds);
+    const both = await createdOrderId(sale.eventId, sale.buyer.token, {
+      items: [
+        { ticket_type_id: second, quantity: 2 },
+        { ticket_type_id: first, quantity: 1 },
+      ],
+    });
+    const late = await registeredUser("Late");
+    const overdue = await createdOrderId(sale.eventId, late.token, oneLine(first, 3));
+    await psql(
+      `UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = '${overdue}'`,
+    );
+
+    expect((await cancel(sale)).status).toBe(200);
+
+    expect(await statusOf(both)).toBe("cancelled");
+    expect(await statusOf(overdue)).toBe("expired");
+    expect(await inventoryOf(first)).toBe("0/0");
+    expect(await inventoryOf(second)).toBe("0/0");
   });
 
   it("cancels a draft with nothing to undo, and a second cancel is 409", async () => {

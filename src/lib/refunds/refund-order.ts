@@ -180,12 +180,12 @@ export async function writeRefund(
  * 0. The caller's Event Scope is held by `lockEventScope` and the order's event locked for
  *    share, then they must cover the event (`not_found`) and Lead it (`forbidden`). So a
  *    Lead removed, an Owner demoted or an event moved meanwhile can't refund, nor replay
- *    a stored response, and those changes wait for a refund already past this point.
+ *    a stored response, and those changes wait for a refund already past this point. The
+ *    event lock also makes an Event cancellation wait for the refund (or the refund for it);
+ *    it's taken in its own statement, before the order (ADR 0004).
  * 1. A per-(user, endpoint, key) advisory lock serializes requests with the same key; a
  *    stored response for the same request is replayed, another request is a conflict.
- * 2. The order's event is locked for share, so an Event cancellation waits for the refund
- *    (or the refund for it). Then the order row is locked, so refunds of one order run one
- *    at a time. The list must be non-empty and every ticket this order's (400), checked
+ * 2. The order row is locked, so refunds of one order run one at a time. The list must be non-empty and every ticket this order's (400), checked
  *    first since 400 precedes 409. The tickets are locked in id order.
  * 3. Then the order must be `paid` or `partially_refunded` (409 `invalid_order_state`),
  *    and no ticket void (409 `already_refunded`) or checked in (409 `ticket_checked_in`).
@@ -217,12 +217,6 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
         : { ok: false, code: "idempotency_conflict" };
     }
 
-    // The event before the order, in a statement of its own: see `cancelEvent`.
-    const [event] = await tx`
-      SELECT e.id FROM orders o JOIN events e ON e.id = o.event_id
-      WHERE o.id = ${input.orderId} AND e.org_id = ${input.orgId}
-      FOR SHARE OF e`;
-    if (!event) return { ok: false, code: "not_found" };
     const [current] = await tx<{ status: OrderStatus }[]>`
       SELECT status FROM orders WHERE id = ${input.orderId} FOR UPDATE`;
     if (!current) throw new Error("order vanished under its event lock");
