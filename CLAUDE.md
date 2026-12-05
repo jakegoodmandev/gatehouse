@@ -1,6 +1,6 @@
 # Gatehouse
 
-Backend API for multi-tenant event ticketing. Built for a timed hackathon: `SPEC.md` is the contract and the hidden test suite is the judge. Spec addenda land during the day; fold them into `SPEC.md` as they arrive.
+Backend API for multi-tenant event ticketing. Built for a timed hackathon: `SPEC.md` is the contract and the hidden test suite is the judge. Spec addenda land during the day and live verbatim beside it as `SPEC-ADDENDUM-<X>.md` (Addendum A: Teams); read them together with `SPEC.md`.
 
 Style baseline: the author's fillthemat repo (Bun, TypeScript, Postgres, Zod, Vitest). Follow it unless this file says otherwise.
 
