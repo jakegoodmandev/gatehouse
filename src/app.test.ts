@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "./app.ts";
@@ -12,6 +13,19 @@ function appWithProbeRoutes() {
   });
   app.get("/probe/crash", () => {
     throw new Error("connect ECONNREFUSED 10.0.0.5:5432 password=hunter2");
+  });
+  app.get("/probe/hono/400", () => {
+    throw new HTTPException(400);
+  });
+  app.get("/probe/hono/413", () => {
+    throw new HTTPException(413);
+  });
+  app.get("/probe/bad-uuid", () => {
+    // What the postgres driver throws for `'nope'::uuid`.
+    throw Object.assign(new Error('invalid input syntax for type uuid: "nope"'), {
+      name: "PostgresError",
+      code: "22P02",
+    });
   });
   return app;
 }
@@ -35,6 +49,12 @@ describe("JSON bodies", () => {
     },
   );
 
+  it("rejects a body over 1 MB with 413 payload_too_large", async () => {
+    const response = await post(JSON.stringify({ name: "x".repeat(1_048_577) }));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ error: { code: "payload_too_large" } });
+  });
+
   it("accepts a valid body", async () => {
     const response = await post('{"name":"Ada"}');
     expect(response.status).toBe(200);
@@ -53,7 +73,26 @@ describe("unexpected errors", () => {
     });
     expect(text).not.toMatch(/ECONNREFUSED|hunter2|10\.0\.0\.5/);
     expect(log).toHaveBeenCalledOnce();
-    expect(() => JSON.parse(String(log.mock.calls[0]?.[0]))).not.toThrow();
+    const line = String(log.mock.calls[0]?.[0]);
+    expect(() => JSON.parse(line)).not.toThrow();
+    expect(line).not.toMatch(/hunter2/);
     log.mockRestore();
+  });
+});
+
+describe("client errors raised outside our code", () => {
+  it.each([
+    [400, "validation_error"],
+    [413, "payload_too_large"],
+  ])("map Hono's HTTPException %i to %s", async (status, code) => {
+    const response = await appWithProbeRoutes().request(`/probe/hono/${status}`);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: { code, message: expect.any(String) } });
+  });
+
+  it("map Postgres data exceptions to 400 validation_error", async () => {
+    const response = await appWithProbeRoutes().request("/probe/bad-uuid");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "validation_error" } });
   });
 });

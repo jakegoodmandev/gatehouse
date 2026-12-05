@@ -19,12 +19,17 @@ export function db(): Sql {
     max: 20,
     onnotice: () => {},
     types: {
-      // bigint (e.g. SUM of cents) as a JS number; cent totals stay well below 2^53.
+      // bigint (e.g. COUNT, or SUM of an integer cents column) as a JS number. SUM of a
+      // bigint column is numeric: cast it with ::bigint. Never silently lose precision.
       bigint: {
         to: 20,
         from: [20],
         serialize: (value: number) => String(value),
-        parse: (value: string) => Number(value),
+        parse: (value: string) => {
+          const parsed = Number(value);
+          if (!Number.isSafeInteger(parsed)) throw new Error("bigint exceeds 2^53");
+          return parsed;
+        },
       },
     },
   });

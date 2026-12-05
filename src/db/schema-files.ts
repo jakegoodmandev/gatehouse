@@ -9,6 +9,10 @@ const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function orderSchemaFiles(relativePaths: readonly string[]): string[] {
   const sql = relativePaths.filter((path) => path.endsWith(".sql"));
+  const misplaced = sql.filter((path) => path.includes("/") && !path.startsWith("functions/"));
+  if (misplaced.length > 0) {
+    throw new Error(`schema files outside db/schema or functions/: ${misplaced.join(", ")}`);
+  }
   const tables = sql.filter((path) => !path.includes("/")).toSorted(byName);
   const functions = sql.filter((path) => path.startsWith("functions/")).toSorted(byName);
   return [...tables, ...functions];

@@ -21,4 +21,8 @@ describe("orderSchemaFiles", () => {
       "functions/orders/pay.sql",
     ]);
   });
+
+  it("refuses .sql files in other folders rather than skipping them", () => {
+    expect(() => orderSchemaFiles(["01-users.sql", "views/totals.sql"])).toThrow(/views/);
+  });
 });
