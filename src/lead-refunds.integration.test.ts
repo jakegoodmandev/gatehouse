@@ -189,12 +189,12 @@ describe("refunds by a Lead", () => {
     const lead = people.musicLead;
 
     // Removes the Lead the way the API does: under their org_members row lock.
-    const removal = slowly(`
-      SELECT 1 FROM org_members WHERE org_id = '${orgId}' AND user_id = '${lead.id}' FOR UPDATE;
-      DELETE FROM team_members WHERE team_id = '${teams.music}' AND user_id = '${lead.id}';`);
-    await untilSleeping();
-    const refunded = await refundOne(orgId, sales.music, lead.token);
-    await removal;
+    const [refunded] = await Promise.all([
+      whileHeld(() => refundOne(orgId, sales.music, lead.token)),
+      holdUntilBlocking(`
+        PERFORM 1 FROM org_members WHERE org_id = '${orgId}' AND user_id = '${lead.id}' FOR UPDATE;
+        DELETE FROM team_members WHERE team_id = '${teams.music}' AND user_id = '${lead.id}';`),
+    ]);
 
     expect(refunded.status).toBe(403);
     expect(await refundedCents(orgId, sales.music.orderId)).toBe(0);
@@ -203,33 +203,47 @@ describe("refunds by a Lead", () => {
   it("waits for a move of the event out of the Lead's teams, then refuses", async () => {
     const { orgId, teams, sales, people } = await torontoSales();
 
-    const move = slowly(
-      `UPDATE events SET team_id = '${teams.sports}' WHERE id = '${sales.music.eventId}';`,
-    );
-    await untilSleeping();
-    const refunded = await refundOne(orgId, sales.music, people.musicLead.token);
-    await move;
+    const [refunded] = await Promise.all([
+      whileHeld(() => refundOne(orgId, sales.music, people.musicLead.token)),
+      holdUntilBlocking(
+        `UPDATE events SET team_id = '${teams.sports}' WHERE id = '${sales.music.eventId}';`,
+      ),
+    ]);
 
     expect(refunded.status).toBe(404);
     expect(await refundedCents(orgId, sales.music.orderId)).toBe(0);
   });
 });
 
-/** Runs `statements` in a transaction that then holds its locks for a while before commit. */
-const slowly = (statements: string) =>
-  psql(`BEGIN; ${statements} SELECT pg_sleep(${HOLD_SECONDS}), 'slowly'; COMMIT;`);
-const HOLD_SECONDS = 3;
+/**
+ * Runs plpgsql `statements` in a transaction that keeps their locks until another backend
+ * is blocked by it, then commits. It fails, rolling back, if nothing blocks within 10 s, so
+ * a refund that doesn't wait on the lock can't pass unnoticed.
+ */
+const holdUntilBlocking = (statements: string) =>
+  psql(`DO $hold$ BEGIN /* hold-until-blocking */
+    ${statements}
+    FOR attempt IN 1..200 LOOP
+      PERFORM pg_stat_clear_snapshot();
+      IF EXISTS (SELECT 1 FROM pg_stat_activity
+          WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) THEN
+        RETURN;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION 'nothing waited on the held locks';
+  END $hold$`);
 
-/** Resolves once a `slowly` transaction holds its locks. */
-async function untilSleeping() {
+/** Runs `request` once a `holdUntilBlocking` transaction holds its locks. */
+async function whileHeld<T>(request: () => Promise<T>): Promise<T> {
   for (let attempt = 0; attempt < 50; attempt++) {
-    const sleeping = await psql(
-      `SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%''slowly''%'
+    const holding = await psql(
+      `SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%/* hold-until-blocking */%'
         AND wait_event = 'PgSleep' AND pid <> pg_backend_pid()`,
     );
-    if (sleeping !== "0") return;
+    if (holding !== "0") return request();
   }
-  throw new Error("the slow transaction never started");
+  throw new Error("the holding transaction never started");
 }
 
 const refundedCents = async (orgId: string, orderId: string) =>

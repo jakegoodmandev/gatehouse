@@ -10,7 +10,8 @@ import { parseId } from "../lib/validation.ts";
 
 /**
  * Refund and ledger routes, under `/orgs/:orgId`. Owners and Leads only: a Lead refunds
- * orders of events they Lead and reads only those events' ledger entries. Auth and the Member check are mounted in src/app.ts.
+ * orders of events they Lead and reads only those events' ledger entries. Auth and the
+ * Member check are mounted in src/app.ts.
  */
 export const refundRoutes = new Hono<MemberEnv>();
 
