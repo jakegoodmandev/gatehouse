@@ -1,0 +1,183 @@
+import { db } from "../../db/client.ts";
+import { afterCursor, sortKey } from "../../db/pagination.ts";
+import { buildPage, type Page, type PageRequest } from "../pagination.ts";
+import { toUtc } from "./local-time.ts";
+
+export type EventStatus = "draft" | "published" | "cancelled";
+
+/** An Event as returned by the API. Local times are in `timezone`; the others are UTC. */
+export type Event = {
+  id: string;
+  org_id: string;
+  title: string;
+  description: string;
+  timezone: string;
+  starts_at_local: string;
+  ends_at_local: string;
+  starts_at: string;
+  ends_at: string;
+  status: EventStatus;
+  cover_url: string | null;
+  created_at: string;
+};
+
+type EventRow = {
+  id: string;
+  org_id: string;
+  title: string;
+  description: string;
+  timezone: string;
+  starts_at_local: string;
+  ends_at_local: string;
+  starts_at: Date;
+  ends_at: Date;
+  status: EventStatus;
+  created_at: Date;
+};
+
+const EVENT_COLUMNS = [
+  "id",
+  "org_id",
+  "title",
+  "description",
+  "timezone",
+  "starts_at_local",
+  "ends_at_local",
+  "starts_at",
+  "ends_at",
+  "status",
+  "created_at",
+] as const;
+
+function toEvent(row: EventRow): Event {
+  return {
+    id: row.id,
+    org_id: row.org_id,
+    title: row.title,
+    description: row.description,
+    timezone: row.timezone,
+    starts_at_local: row.starts_at_local,
+    ends_at_local: row.ends_at_local,
+    starts_at: row.starts_at.toISOString(),
+    ends_at: row.ends_at.toISOString(),
+    status: row.status,
+    cover_url: null,
+    created_at: row.created_at.toISOString(),
+  };
+}
+
+/** The schedule fields, already parsed: a canonical zone name and normalized local times. */
+export type Schedule = { timezone: string; starts_at_local: string; ends_at_local: string };
+
+export type ScheduleFailure = "invalid_local_time" | "validation_error";
+
+type ResolvedSchedule = Schedule & { starts_at: string; ends_at: string };
+
+/** Converts a Schedule to UTC and checks that it ends after it starts. */
+function resolveSchedule(
+  schedule: Schedule,
+): { ok: true; schedule: ResolvedSchedule } | { ok: false; code: ScheduleFailure } {
+  const starts = toUtc(schedule.starts_at_local, schedule.timezone);
+  if (!starts.ok) return starts;
+  const ends = toUtc(schedule.ends_at_local, schedule.timezone);
+  if (!ends.ok) return ends;
+  if (Date.parse(ends.utc) <= Date.parse(starts.utc))
+    return { ok: false, code: "validation_error" };
+  return { ok: true, schedule: { ...schedule, starts_at: starts.utc, ends_at: ends.utc } };
+}
+
+export type CreateEventInput = Schedule & { title: string; description: string };
+
+export type CreateEventResult = { ok: true; event: Event } | { ok: false; code: ScheduleFailure };
+
+/** Creates a draft Event in an Organization. */
+export async function createEvent(
+  orgId: string,
+  input: CreateEventInput,
+): Promise<CreateEventResult> {
+  const resolved = resolveSchedule(input);
+  if (!resolved.ok) return resolved;
+  const s = resolved.schedule;
+  const sql = db();
+  const [row] = await sql<EventRow[]>`
+    INSERT INTO events (org_id, title, description, timezone,
+      starts_at_local, ends_at_local, starts_at, ends_at)
+    VALUES (${orgId}, ${input.title}, ${input.description}, ${s.timezone},
+      ${s.starts_at_local}, ${s.ends_at_local}, ${s.starts_at}, ${s.ends_at})
+    RETURNING ${sql(EVENT_COLUMNS)}`;
+  if (!row) throw new Error("event insert returned no row");
+  return { ok: true, event: toEvent(row) };
+}
+
+/** A page of an Organization's Events in every status, oldest first. */
+export async function listOrgEvents(
+  orgId: string,
+  page: PageRequest,
+  scope: string,
+): Promise<Page<Event>> {
+  const sql = db();
+  const rows = await sql<(EventRow & { sort_us: number })[]>`
+    SELECT ${sql(EVENT_COLUMNS)}, ${sortKey(sql)}
+    FROM events
+    WHERE org_id = ${orgId} ${afterCursor(sql, page.after)}
+    ORDER BY created_at, id
+    LIMIT ${page.limit + 1}`;
+  const built = buildPage(rows, page.limit, scope);
+  return { next_cursor: built.next_cursor, items: built.items.map(toEvent) };
+}
+
+/** An Organization's Event in any status, or null if it doesn't exist in that org. */
+export async function getOrgEvent(orgId: string, eventId: string): Promise<Event | null> {
+  const sql = db();
+  const [row] = await sql<EventRow[]>`
+    SELECT ${sql(EVENT_COLUMNS)} FROM events WHERE id = ${eventId} AND org_id = ${orgId}`;
+  return row ? toEvent(row) : null;
+}
+
+export type UpdateEventInput = Partial<CreateEventInput>;
+
+export type UpdateEventResult =
+  | { ok: true; event: Event }
+  | { ok: false; code: ScheduleFailure | "not_found" | "event_cancelled" };
+
+/**
+ * Changes only the fields given. The schedule is re-resolved from the merged local times
+ * and zone, so changing only `timezone` re-reads the stored local times (and can hit a DST
+ * gap). The row is locked so concurrent edits of each end can't leave ends before starts.
+ */
+export async function updateEvent(
+  orgId: string,
+  eventId: string,
+  input: UpdateEventInput,
+): Promise<UpdateEventResult> {
+  return db().begin(async (tx): Promise<UpdateEventResult> => {
+    const [current] = await tx<EventRow[]>`
+      SELECT ${tx(EVENT_COLUMNS)} FROM events
+      WHERE id = ${eventId} AND org_id = ${orgId}
+      FOR UPDATE`;
+    if (!current) return { ok: false, code: "not_found" };
+    const resolved = resolveSchedule({
+      timezone: input.timezone ?? current.timezone,
+      starts_at_local: input.starts_at_local ?? current.starts_at_local,
+      ends_at_local: input.ends_at_local ?? current.ends_at_local,
+    });
+    // 400 before 409: the input is checked before the event's state.
+    if (!resolved.ok) return resolved;
+    if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
+    const s = resolved.schedule;
+    const [row] = await tx<EventRow[]>`
+      UPDATE events SET
+        title = ${input.title ?? current.title},
+        description = ${input.description ?? current.description},
+        timezone = ${s.timezone},
+        starts_at_local = ${s.starts_at_local},
+        ends_at_local = ${s.ends_at_local},
+        starts_at = ${s.starts_at},
+        ends_at = ${s.ends_at},
+        updated_at = now()
+      WHERE id = ${eventId}
+      RETURNING ${tx(EVENT_COLUMNS)}`;
+    if (!row) throw new Error("locked event disappeared");
+    return { ok: true, event: toEvent(row) };
+  });
+}

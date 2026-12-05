@@ -6,6 +6,7 @@ import { ApiError, ERROR_STATUS, errorBody } from "./lib/http/errors.ts";
 import { requireAuth } from "./lib/http/require-auth.ts";
 import { requireMember } from "./lib/http/require-member.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { orgEventRoutes } from "./routes/events.ts";
 import { healthRoutes } from "./routes/health.ts";
 import { orgRoutes } from "./routes/orgs.ts";
 
@@ -62,6 +63,7 @@ export function createApp(): Hono {
   app.use("/api/orgs/*", requireAuth);
   app.use("/api/orgs/:orgId/*", requireMember);
   app.route("/api", orgRoutes);
+  app.route("/api", orgEventRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));
 
