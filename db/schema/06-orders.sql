@@ -16,8 +16,9 @@ CREATE TABLE IF NOT EXISTS orders (
 
 -- The buyer's order list pages.
 -- The event's org, copied on insert so the org's order list pages off one index instead of
--- joining every order to its event. Events never change org.
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS org_id uuid REFERENCES orgs (id) ON DELETE CASCADE;
+-- joining every order to its event. Events never change org. No foreign key: the event's
+-- already covers deletes, and one would make every order insert share-lock the org row.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS org_id uuid;
 
 CREATE OR REPLACE FUNCTION orders_set_org_id() RETURNS trigger
 LANGUAGE plpgsql AS $$
