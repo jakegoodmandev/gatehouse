@@ -22,7 +22,7 @@ export const requireMember = createMiddleware<MemberEnv>(async (c, next) => {
   c.set("orgId", orgId);
   c.set("role", role);
   // Resolved once per request (ADR 0003); event lookups and lists apply it.
-  c.set("eventScope", resolveEventScope(role));
+  c.set("eventScope", await resolveEventScope(orgId, c.var.user.id));
   await next();
 });
 

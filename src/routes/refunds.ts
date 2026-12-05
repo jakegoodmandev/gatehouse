@@ -41,7 +41,8 @@ refundRoutes.post("/orgs/:orgId/orders/:orderId/refunds", async (c) => {
   if (!orderId || !access || access === "not_found") {
     throw new ApiError("not_found", "Order not found.");
   }
-  if (access === "forbidden") throw new ApiError("forbidden", "Only owners can refund.");
+  if (access === "forbidden")
+    throw new ApiError("forbidden", "Only owners and leads of this event can refund.");
   const key = c.req.header("idempotency-key");
   if (key === undefined || !IDEMPOTENCY_KEY.test(key)) {
     throw new ApiError(
@@ -72,7 +73,7 @@ refundRoutes.get("/orgs/:orgId/ledger", async (c) => {
   const cursorScope = `org-ledger:${c.var.orgId}`;
   // Permission first, so a forbidden caller gets 403 whatever the query.
   if (!mayReadLedger(c.var.eventScope)) {
-    throw new ApiError("forbidden", "Only owners can view the ledger.");
+    throw new ApiError("forbidden", "Only owners and leads can view the ledger.");
   }
   const page = parsePageQuery(c.req.query(), cursorScope);
   return c.json(await readLedger(c.var.eventScope, c.var.orgId, page, cursorScope));
