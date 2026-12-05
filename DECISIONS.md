@@ -14,6 +14,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Unexpected errors return 500 with code `internal_error`.** The spec lists no 500 code; the body still uses the error format and never includes internals. The log line records only the error's name and SQLSTATE, never its message.
 - **JSON bodies are capped at 1 MiB** (413 `payload_too_large`). Uploads have their own limits.
 - **Malformed input that reaches SQL is a 400.** Postgres data exceptions (SQLSTATE class 22) map to `validation_error`. Path IDs that aren't UUIDs give 404, since they can't name anything. That check runs after authentication and before any SQL, so a bad ID without a token is still 401.
+- **Path IDs are case-insensitive.** Every path ID goes through `parseId()`, which returns the lowercase UUID (or null, for a 404) before any lookup, comparison or cursor scope uses it.
 
 ## Pagination
 
@@ -53,6 +54,15 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **The login rate limit is a sliding 60-second window per lowercase email, for known and unknown emails alike.** We read "more than 10 failed logins" as "the attempt after the 10th failure": failures 1 to 10 get 401, and from then on every attempt gets 429, the right password included, until the oldest of those failures is 60 seconds old. Rate-limited attempts and successful logins don't count, and a success doesn't clear earlier failures. Each attempt claims a pending slot in a short transaction under a per-email advisory lock, and the password check runs outside it, so no pooled connection is held while hashing. Pending slots count towards the cap, so concurrent attempts can't exceed 10 failures. A success deletes its slot and a failure confirms it. Only confirmed failures give 429. When pending attempts are what fills the window, a new attempt waits (up to about 2s) for them to finish, so an in-flight success never blocks anyone.
 - **Failures older than the window and expired tokens are purged every minute.**
 - **Unknown emails still run a full argon2 verification** against a throwaway hash (computed at boot), so response time doesn't reveal which emails are registered. A password outside 10 to 1024 characters skips hashing for every email, which reveals only that the password is invalid.
+
+## Orgs and members
+
+- **`org` objects are `{id, name, slug, created_at}`.** Org names follow the user name rule: trimmed, 1 to 200 characters.
+- **Slugs are not normalized.** `Acme` or a slug with spaces is a 400, not silently lowercased.
+- **`GET /orgs` items are flat**: the org's fields plus the caller's `role` (`{id, name, slug, created_at, role}`), ordered by the org's creation time. Members are listed in the order they joined.
+- **A target who isn't a Member is checked before the Owner check.** `PATCH`/`DELETE /members/{userId}` for a non-member gives 404 even to Staff, following 404 → 403. Staff can already see the member list, so this reveals nothing.
+- **Last-owner checks lock the org row** (`FOR NO KEY UPDATE`) and count Owners under it. The caller's Owner role is checked again under the lock, after the last-owner check: when two Owners demote or remove each other at once, the loser gets 409 `last_owner`. Otherwise a caller demoted a moment earlier gets 403, and one removed a moment earlier gets 404. Adding a member takes the same lock and re-check.
+- **Owners may demote or remove themselves** while another Owner remains. Staff can't leave on their own: removing a member is Owner-only.
 
 ## Events
 
