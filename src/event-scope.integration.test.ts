@@ -5,13 +5,14 @@ import { jsonRequest, registeredUser } from "./test/auth.ts";
 import {
   createdEventId,
   createEvent,
+  eventAction,
   updateEvent,
   validEvent,
   validTicketType,
 } from "./test/events.ts";
 import { api } from "./test/http.ts";
 import { authed, orgWithMember, orgWithOwner } from "./test/orgs.ts";
-import { createdTeamId, joinTeam, removeTeamMember } from "./test/teams.ts";
+import { createdTeamId, deleteTeam, joinTeam, removeTeamMember } from "./test/teams.ts";
 
 const eventBody = z.object({ event: z.object({ id: z.string(), team_id: z.string().nullable() }) });
 
@@ -133,5 +134,83 @@ describe("Event Scope", () => {
     const removed = await removeTeamMember(orgId, teams.music, people.music.id, owner.token);
     expect(removed.status).toBe(204);
     expect(await listedIds(orgId, people.music.token)).toEqual(Object.values(events).toSorted());
+  });
+});
+
+describe("team_id on create", () => {
+  it("is 404 for a team that isn't this org's, a non-UUID included, and 400 for a non-string", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const other = await orgWithOwner();
+    const otherTeam = await createdTeamId(other.orgId, other.owner.token);
+    for (const teamId of [randomUUID(), "not-a-uuid", otherTeam]) {
+      const response = await createEvent(orgId, owner.token, { ...validEvent, team_id: teamId });
+      expect(response.status).toBe(404);
+    }
+    for (const teamId of [42, true, {}, []]) {
+      const response = await createEvent(orgId, owner.token, { ...validEvent, team_id: teamId });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("judges team_id before the other fields: 404 and 403 come before 400", async () => {
+    const { orgId, teams, people } = await torontoOrg();
+    const invalid = { ...validEvent, title: "" };
+    const unknown = await createEvent(orgId, people.music.token, {
+      ...invalid,
+      team_id: randomUUID(),
+    });
+    expect(unknown.status).toBe(404);
+    const uncovered = await createEvent(orgId, people.music.token, {
+      ...invalid,
+      team_id: teams.sports,
+    });
+    expect(uncovered.status).toBe(403);
+  });
+
+  it("lets Scoped Staff pick no team or a team they Cover, and nothing else", async () => {
+    const { orgId, teams, people } = await torontoOrg();
+    const create = (token: string, teamId: string | null) =>
+      createEvent(orgId, token, { ...validEvent, team_id: teamId });
+    expect((await create(people.music.token, null)).status).toBe(201);
+    expect((await create(people.music.token, teams.music)).status).toBe(201);
+    expect((await create(people.music.token, teams.toronto)).status).toBe(403);
+    expect((await create(people.music.token, teams.sports)).status).toBe(403);
+    expect((await create(people.torontoLead.token, teams.sports)).status).toBe(201);
+  });
+
+  it("lets Unscoped Staff pick any team of the org", async () => {
+    const { orgId, teams, people } = await torontoOrg();
+    const response = await createEvent(orgId, people.unscoped.token, {
+      ...validEvent,
+      team_id: teams.sports,
+    });
+    expect(response.status).toBe(201);
+  });
+
+  it("settles a team deleted while an event is created on it: 404, or the delete is 409", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const outcomes = await Promise.all(
+      Array.from({ length: 10 }, async () => {
+        const teamId = await createdTeamId(orgId, owner.token);
+        const [created, deleted] = await Promise.all([
+          createEvent(orgId, owner.token, { ...validEvent, team_id: teamId }),
+          deleteTeam(orgId, teamId, owner.token),
+        ]);
+        return `${created.status}/${deleted.status}`;
+      }),
+    );
+    for (const outcome of outcomes) expect(["201/409", "404/204"]).toContain(outcome);
+  });
+});
+
+describe("DELETE a team with events", () => {
+  it("is 409 team_not_empty while an event in any status is on the team", async () => {
+    const { owner, orgId } = await orgWithOwner();
+    const teamId = await createdTeamId(orgId, owner.token);
+    const eventId = await createdEventId(orgId, owner.token, { team_id: teamId });
+    await eventAction(orgId, eventId, "cancel", owner.token);
+    const response = await deleteTeam(orgId, teamId, owner.token);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "team_not_empty" } });
   });
 });
