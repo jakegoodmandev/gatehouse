@@ -67,7 +67,7 @@ function failure(code: TicketTypeFailure): ApiError {
 ticketTypeRoutes.post("/orgs/:orgId/events/:eventId/ticket-types", async (c) => {
   const event = await orgEvent(c);
   const body = await readJson(c.req.raw, createTicketTypeBody);
-  const result = await createTicketType(c.var.orgId, event.id, body);
+  const result = await createTicketType(c.var.orgId, c.var.user.id, event.id, body);
   if (!result.ok) throw failure(result.code);
   return c.json({ ticket_type: result.ticketType }, 201);
 });
@@ -79,7 +79,7 @@ ticketTypeRoutes.patch("/orgs/:orgId/events/:eventId/ticket-types/:ticketTypeId"
   const ticketType = ticketTypeId ? await getTicketType(event.id, ticketTypeId) : null;
   if (!ticketType) throw failure("not_found");
   const body = await readJson(c.req.raw, updateTicketTypeBody);
-  const result = await updateTicketType(c.var.orgId, event.id, ticketType.id, body);
+  const result = await updateTicketType(c.var.orgId, c.var.user.id, event.id, ticketType.id, body);
   if (!result.ok) throw failure(result.code);
   return c.json({ ticket_type: result.ticketType });
 });

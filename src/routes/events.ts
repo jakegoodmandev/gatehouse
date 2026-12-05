@@ -132,7 +132,7 @@ const moveForbidden = () =>
 
 orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
   const event = await orgEvent(c);
-  const result = await publishEvent(c.var.orgId, event.id);
+  const result = await publishEvent(c.var.orgId, c.var.user.id, event.id);
   if (!result.ok) {
     if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
     if (result.code === "event_cancelled") {
@@ -146,7 +146,7 @@ orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
 orgEventRoutes.post("/orgs/:orgId/events/:eventId/cancel", async (c) => {
   const event = await orgEvent(c);
   assertOwner(c);
-  const result = await cancelEvent(c.var.orgId, event.id);
+  const result = await cancelEvent(c.var.orgId, c.var.user.id, event.id);
   if (!result.ok) {
     if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
     throw new ApiError("event_cancelled", "This event is already cancelled.");

@@ -175,8 +175,8 @@ export async function listOrgEvents(
 
 /**
  * An Organization's Event in any status, or null if it isn't in that org or isn't covered
- * by the caller's scope. The only org event lookup (ADR 0003): routes never query events
- * by id any other way.
+ * by the caller's scope. Routes find events only through it (ADR 0003); writes then look
+ * the event up again under `lockEventScope` in their own transaction.
  */
 export async function findEventInScope(
   scope: EventScope,
@@ -262,14 +262,20 @@ export type PublishEventResult =
   | { ok: false; code: "not_found" | "event_cancelled" | "no_ticket_types" };
 
 /**
- * Publishes a draft Event that has at least one Ticket Type. Publishing a published Event
- * changes nothing. The row lock keeps it in step with cancellation and ticket type changes.
+ * Publishes a draft Event that has at least one Ticket Type, on behalf of `actorId`, who
+ * must Cover it. Publishing a published Event changes nothing. The row lock keeps it in
+ * step with cancellation and ticket type changes, and `lockEventScope` with moves.
  */
-export async function publishEvent(orgId: string, eventId: string): Promise<PublishEventResult> {
+export async function publishEvent(
+  orgId: string,
+  actorId: string,
+  eventId: string,
+): Promise<PublishEventResult> {
   return db().begin(async (tx): Promise<PublishEventResult> => {
+    const scope = await lockEventScope(tx, orgId, actorId);
     const [current] = await tx<EventRow[]>`
       SELECT ${tx(EVENT_COLUMNS)} FROM events
-      WHERE id = ${eventId} AND org_id = ${orgId}
+      WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}
       FOR UPDATE`;
     if (!current) return { ok: false, code: "not_found" };
     if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
@@ -290,19 +296,28 @@ export type CancelEventResult =
   { ok: true; event: Event } | { ok: false; code: "not_found" | "event_cancelled" };
 
 /**
- * Cancels a draft or published Event, permanently. A second cancel is `event_cancelled`.
+ * Cancels a draft or published Event the actor Covers, permanently. A second cancel is
+ * `event_cancelled`.
  * The conditional update makes concurrent cancels race safely: exactly one wins.
  * TODO(#14): the cascade (void tickets, refunds, cancel pending orders, clear the waitlist,
  * `event.cancelled`) joins this transaction once orders, tickets and webhooks exist.
  */
-export async function cancelEvent(orgId: string, eventId: string): Promise<CancelEventResult> {
+export async function cancelEvent(
+  orgId: string,
+  actorId: string,
+  eventId: string,
+): Promise<CancelEventResult> {
   return db().begin(async (tx): Promise<CancelEventResult> => {
+    const scope = await lockEventScope(tx, orgId, actorId);
     const [row] = await tx<EventRow[]>`
       UPDATE events SET status = 'cancelled', updated_at = now()
       WHERE id = ${eventId} AND org_id = ${orgId} AND status <> 'cancelled'
+        ${coveredEventsCondition(tx, scope)}
       RETURNING ${tx(EVENT_COLUMNS)}`;
     if (row) return { ok: true, event: toEvent(row) };
-    const [exists] = await tx`SELECT 1 FROM events WHERE id = ${eventId} AND org_id = ${orgId}`;
+    const [exists] = await tx`
+      SELECT 1 FROM events
+      WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}`;
     return { ok: false, code: exists ? "event_cancelled" : "not_found" };
   });
 }

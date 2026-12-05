@@ -63,7 +63,7 @@ export async function lockEventScope(
  * covers everything. `eventsAlias` names the events table in the query, if aliased.
  */
 export function coveredEventsCondition(
-  sql: Sql,
+  sql: Sql | TransactionSql,
   scope: EventScope,
   eventsAlias?: string,
 ): PendingQuery<Row[]> {
