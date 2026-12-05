@@ -1,6 +1,6 @@
 # Webhooks go through a queue table
 
-The spec requires exactly one logical **Delivery** per action and subscribed webhook, "even under concurrency and across a restart", and delivery must never slow down or fail the request that caused it. So the Delivery row is inserted **in the same transaction** as the action that causes it (payment, refund, check-in, promotion, cancellation). A background worker claims due Deliveries with `FOR UPDATE SKIP LOCKED`, signs and sends them, records each **Delivery Attempt**, and schedules retries with exponential backoff.
+The spec requires exactly one **Delivery** per occurrence and subscribed **Webhook**, "even under concurrency and across a restart", and delivery must never slow down or fail the request that caused it. So the Delivery row is inserted **in the same transaction** as the action that causes it (payment, refund, check-in, promotion, cancellation). A background worker claims due Deliveries with `FOR UPDATE SKIP LOCKED`, signs and sends them, records each **Delivery Attempt**, and schedules the next attempt with exponential backoff.
 
 ## Considered Options
 

@@ -10,3 +10,5 @@ Overselling is the most expensive bug in scoring, and the tests hit order creati
 ## Consequences
 
 Holds that expire must give back their `held` units in a transaction. A sweeper does this, and request paths also expire overdue orders on demand, so an order past `expires_at` never blocks inventory.
+
+A **Release** and the **Promotion** it triggers happen in the same transaction: the released unit moves straight from the old Order to the promoted one and never sits as available stock, so a concurrent buyer can't take it. Multi-item orders update their Ticket Types in ascending id order, so two concurrent orders can't deadlock.

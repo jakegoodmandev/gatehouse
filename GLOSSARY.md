@@ -2,14 +2,42 @@
 
 Multi-tenant event ticketing: **Organizations** run **Events** and sell **Tickets**, **Attendees** buy them, and **Staff** check people in at the door.
 
-## Orders
+## Tenancy
+
+**Organization**:
+The tenant that runs **Events**. Everything inside it is invisible to non-**Members**.
+_Avoid_: Org account, company, tenant (in code and docs)
+
+**Member**:
+A user who belongs to an **Organization** with exactly one role: **Owner** or **Staff**.
+_Avoid_: Admin, employee, team member
+
+**Owner**:
+A **Member** who can do everything in the **Organization**, including refunds, the ledger, members and webhooks.
+_Avoid_: Admin, organizer
+
+**Staff**:
+A **Member** who runs **Events** day to day but can't cancel them, refund, or manage members or webhooks.
+_Avoid_: Employee, door staff, operator
+
+**Attendee**:
+Any user who isn't a **Member** of the **Organization** in question. Attendees see only published **Events** and their own **Orders**.
+_Avoid_: Customer, guest, public user
+
+## Events
+
+**Event**:
+Something an **Organization** sells **Tickets** for, scheduled in local time in a named time zone. It is draft, published or cancelled.
+_Avoid_: Show, session, occurrence
 
 **Ticket Type**:
-A kind of admission to an **Event** ("General", "VIP"), with a live price and a fixed quantity for sale.
+A kind of **Ticket** for an **Event** ("General", "VIP"), with a current price and a quantity for sale.
 _Avoid_: Tier, SKU, product
 
+## Orders
+
 **Order**:
-One purchase by one user for one **Event**. It moves through these statuses: `pending` → `paid` | `cancelled` | `expired`, and `paid` → `partially_refunded` → `refunded`.
+One buyer's request for **Tickets** to one **Event**. It starts `pending`, or `paid` when free. From `pending` it becomes `paid`, `cancelled` or `expired`. From `paid` or `partially_refunded` it becomes `partially_refunded` or `refunded`.
 _Avoid_: Purchase, transaction, cart, checkout
 
 **Order Item**:
@@ -17,47 +45,55 @@ One entry in an **Order**: a **Ticket Type**, a quantity, and the unit price loc
 _Avoid_: Line, line item
 
 **Hold**:
-The units a pending **Order** claims until it is paid, cancelled or reaches its expiry. Paying turns held units into **Tickets**. Nothing is held after payment.
+The units of a **Ticket Type** claimed by **Order Items** of pending **Orders** that haven't expired. Paying turns held units into **Tickets**.
 _Avoid_: Reservation, lock, cart
 
 **Refund**:
-The return of money for specific paid **Tickets** of one **Order**, which makes them **Void**. Each Refund belongs to exactly one Order.
+Money returned for specific paid **Tickets** of one **Order**, which makes them **Void**.
 _Avoid_: Chargeback, reversal
 
 ## Inventory
 
 **Release**:
-Units of a **Ticket Type** that return to sale because a pending **Order** was cancelled or expired, or a **Ticket** was refunded. Every Release goes to the **Waitlist** first. Event cancellation is not a Release.
+Units of a **Ticket Type** freed when a pending **Order** is cancelled or expires, or a **Ticket** is refunded. Released units go to the **Waitlist** before they go back on sale.
 _Avoid_: Restock, free up
 
+**Waitlist**:
+The first-come, first-served line of users waiting for a sold-out **Ticket Type**.
+_Avoid_: Queue, backlog
+
 **Promotion**:
-When a **Release** gives the first person on the **Waitlist** a pending **Order** for one **Ticket**. There is no Promotion once sales for that **Ticket Type** have closed.
-_Avoid_: Waitlist fulfilment, auto-purchase
+A **Release** giving the first person on the **Waitlist** a pending **Order** for one **Ticket**, and removing them from the line.
+_Avoid_: Waitlist fulfilment, auto-buy
 
 ## Tickets
 
 **Ticket**:
-One admission for one **Holder**, issued per unit when an **Order** is paid, or as a **Complimentary Ticket**. It carries the price paid for it. Statuses: `valid` → `checked_in`, and either of those → **Void**.
-_Avoid_: Pass, admission, seat
+The right of one **Holder** to enter an **Event**. It is issued per unit when an **Order** is paid, or as a **Complimentary Ticket**, and it carries the price paid for it. It is `valid`, `checked_in` or **Void**.
+_Avoid_: Pass, seat
 
 **Void**:
-The final status of a **Ticket** that no longer admits anyone, whether through a **Refund** or event cancellation.
+The final status of a **Ticket** that no longer lets anyone in, whether through a **Refund** or event cancellation.
 _Avoid_: Cancelled ticket, invalid
 
 **Complimentary Ticket**:
-A **Ticket** issued from an attendee import, with no **Order** and a price of zero. It counts as sold and can never be refunded.
+A **Ticket** issued from an attendee import, with no **Order** and a price of zero.
 _Avoid_: Comp, free ticket, guest ticket
 
 **Holder**:
-The person a **Ticket** admits, identified by email and name. For tickets from an **Order**, the Holder is the buyer at the time of purchase. For a **Complimentary Ticket**, it's the person named in the import.
+The person a **Ticket** lets in, identified by email and name.
 _Avoid_: Attendee (when you mean a specific ticket's person), owner
 
 ## Webhooks
 
+**Webhook**:
+An **Owner**-registered URL that receives notifications of chosen kinds of activity in the **Organization**.
+_Avoid_: Callback, hook, subscription
+
 **Delivery**:
-One logical notification of something that happened, sent once to each subscribed **Webhook**, with a stable id across retries.
+One notification of one occurrence to one **Webhook**. It carries the occurrence's id, which is the same on every **Delivery Attempt**.
 _Avoid_: Message, event (overloaded)
 
 **Delivery Attempt**:
-One HTTP request made for a **Delivery**. A Delivery has up to five.
+One HTTP request made for a **Delivery**. A Delivery has at most five.
 _Avoid_: Retry, try
