@@ -65,7 +65,7 @@ function failure(code: TicketTypeFailure): ApiError {
 }
 
 ticketTypeRoutes.post("/orgs/:orgId/events/:eventId/ticket-types", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   const body = await readJson(c.req.raw, createTicketTypeBody);
   const result = await createTicketType(c.var.orgId, event.id, body);
   if (!result.ok) throw failure(result.code);
@@ -73,7 +73,7 @@ ticketTypeRoutes.post("/orgs/:orgId/events/:eventId/ticket-types", async (c) => 
 });
 
 ticketTypeRoutes.patch("/orgs/:orgId/events/:eventId/ticket-types/:ticketTypeId", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   const ticketTypeId = parseId(c.req.param("ticketTypeId"));
   // 404 before 400: the ticket type must exist in this event before the body is read.
   const ticketType = ticketTypeId ? await getTicketType(event.id, ticketTypeId) : null;
