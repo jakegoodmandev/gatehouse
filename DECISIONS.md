@@ -43,6 +43,13 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Emails are stored lowercase everywhere**: users, ticket holders, CSV imports and member lookups.
 
 - **Opaque bearer tokens**: 256 random bits, stored as a SHA-256 hash with an expiry. No JWTs, because logout has to revoke a token, which needs a database lookup anyway.
+- **Logout revokes only the token it was called with.** The user's other tokens stay valid.
+- **Passwords are hashed with argon2id at 19 MiB and 2 passes** (OWASP's minimum), so many concurrent registrations fit in the container's memory.
+- **Password length counts Unicode code points**, so an emoji is one character.
+- **`user` objects are `{id, email, name, created_at}`.** Names are trimmed and must be 1 to 200 characters; emails are trimmed, lowercased and at most 254 characters.
+- **Login validates only that `email` and `password` are strings** (400 otherwise). A malformed email or out-of-range password is just a failed login (401), and still counts towards the rate limit.
+- **The login rate limit is a sliding 60-second window per lowercase email, for known and unknown emails alike.** Attempts 1 to 10 within the window can fail with 401; from then on every attempt gets 429 until the oldest of those failures is 60 seconds old. Rate-limited attempts and successful logins don't count, and a success doesn't clear earlier failures. Each attempt claims its slot under a per-email advisory lock before the password check, so concurrent attempts can't exceed 10 failures.
+- **Unknown emails still run a full argon2 verification** against a throwaway hash, so response time doesn't reveal which emails are registered.
 
 ## Events
 
