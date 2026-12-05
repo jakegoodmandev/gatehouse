@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
+import { eventAction } from "./test/events.ts";
 import { api } from "./test/http.ts";
 import {
   createdOrderId,
@@ -86,11 +87,25 @@ describe("POST /orders/{orderId}/pay", () => {
       { card_number: 4242424242424242 },
       { card_number: null },
       {},
+      [],
+      null,
+      GOOD_CARD,
     ]) {
       const response = await payOrder(orderId, sale.buyer.token, body);
       expect(response.status).toBe(400);
       expect(response.body).toMatchObject({ error: { code: "invalid_card" } });
     }
+    const empty = await api(`/api/orders/${orderId}/pay`, {
+      method: "POST",
+      ...authed(sale.buyer.token),
+    });
+    expect(empty.body).toMatchObject({ error: { code: "invalid_card" } });
+    const malformed = await api(`/api/orders/${orderId}/pay`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${sale.buyer.token}`, "content-type": "application/json" },
+      body: "{",
+    });
+    expect(malformed.body).toMatchObject({ error: { code: "validation_error" } });
     const paid = await payOrder(orderId, sale.buyer.token, { card_number: GOOD_CARD });
     expect(paid.status).toBe(200);
   });
@@ -111,6 +126,22 @@ describe("POST /orders/{orderId}/pay", () => {
       expect(again.status).toBe(409);
       expect(again.body).toMatchObject({ error: { code: "invalid_order_state" } });
     }
+  });
+
+  it("is 409 once the event is cancelled", async () => {
+    const sale = await onSale();
+    const orderId = await createdOrderId(
+      sale.eventId,
+      sale.buyer.token,
+      oneLine(sale.ticketTypeId),
+    );
+    expect((await eventAction(sale.orgId, sale.eventId, "cancel", sale.owner.token)).status).toBe(
+      200,
+    );
+
+    const response = await payOrder(orderId, sale.buyer.token, { card_number: GOOD_CARD });
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "invalid_order_state" } });
   });
 
   it("is 409 for a free order, which is created paid", async () => {
