@@ -14,7 +14,14 @@ import {
   validTicketType,
 } from "./test/events.ts";
 import { api } from "./test/http.ts";
-import { createdOrderId, getOrder, GOOD_CARD, oneLine, payOrder } from "./test/orders.ts";
+import {
+  cancelOrder,
+  createdOrderId,
+  getOrder,
+  GOOD_CARD,
+  oneLine,
+  payOrder,
+} from "./test/orders.ts";
 import { authed, orgWithOwner } from "./test/orgs.ts";
 import { createdTeamId, deleteTeam, joinTeam, removeTeamMember } from "./test/teams.ts";
 
@@ -378,17 +385,24 @@ describe("team_id on PATCH (moving an event)", () => {
 });
 
 describe("Event Scope on orders", () => {
+  /** Publishes the event with one ticket type, then the buyer orders one ticket. */
+  const orderOn = async (
+    org: { orgId: string; owner: { token: string } },
+    eventId: string,
+    buyerToken: string,
+  ) => {
+    const ticketTypeId = await createdTicketTypeId(org.orgId, eventId, org.owner.token);
+    const published = await eventAction(org.orgId, eventId, "publish", org.owner.token);
+    if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
+    return createdOrderId(eventId, buyerToken, oneLine(ticketTypeId));
+  };
+
   it("shows Scoped Staff only the orders of events they Cover", async () => {
-    const { owner, orgId, events, people } = await torontoOrg();
+    const org = await torontoOrg();
+    const { orgId, events, people } = org;
     const buyer = await registeredUser("Buyer");
-    const orderOn = async (eventId: string) => {
-      const ticketTypeId = await createdTicketTypeId(orgId, eventId, owner.token);
-      const published = await eventAction(orgId, eventId, "publish", owner.token);
-      if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
-      return createdOrderId(eventId, buyer.token, oneLine(ticketTypeId));
-    };
-    const musicOrder = await orderOn(events.music);
-    const sportsOrder = await orderOn(events.sports);
+    const musicOrder = await orderOn(org, events.music, buyer.token);
+    const sportsOrder = await orderOn(org, events.sports, buyer.token);
     const token = people.music.token;
 
     expect((await getOrder(musicOrder, token)).status).toBe(200);
@@ -404,5 +418,33 @@ describe("Event Scope on orders", () => {
     expect(await listed(token)).toEqual([musicOrder]);
     expect(await listed(people.unscoped.token)).toEqual([musicOrder, sportsOrder]);
     expect((await getOrder(sportsOrder, people.unscoped.token)).status).toBe(200);
+  });
+
+  it("lets only the buyer cancel: 404 outside the scope, 403 for Covering Staff", async () => {
+    const org = await torontoOrg();
+    const { events, people } = org;
+    const buyer = await registeredUser("Buyer");
+    const musicOrder = await orderOn(org, events.music, buyer.token);
+    const sportsOrder = await orderOn(org, events.sports, buyer.token);
+    const token = people.music.token;
+
+    const outOfScope = await cancelOrder(sportsOrder, token);
+    expect(outOfScope.status).toBe(404);
+    expect(outOfScope.body).toMatchObject({ error: { code: "not_found" } });
+    const covered = await cancelOrder(musicOrder, token);
+    expect(covered.status).toBe(403);
+    expect(covered.body).toMatchObject({ error: { code: "forbidden" } });
+    expect((await getOrder(musicOrder, buyer.token)).body).toMatchObject({
+      order: { status: "pending" },
+    });
+  });
+
+  it("lets Staff cancel their own order on an event their scope doesn't Cover", async () => {
+    const org = await torontoOrg();
+    const ownOrder = await orderOn(org, org.events.sports, org.people.music.token);
+
+    const response = await cancelOrder(ownOrder, org.people.music.token);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ order: { id: ownOrder, status: "cancelled" } });
   });
 });
