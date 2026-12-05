@@ -2,8 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
-import { requireAuth } from "../lib/http/require-auth.ts";
-import { assertOwner, type MemberEnv, requireMember } from "../lib/http/require-member.ts";
+import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
 import {
   addMember,
   changeMemberRole,
@@ -14,17 +13,11 @@ import {
 } from "../lib/orgs/members.ts";
 import { createOrg, getOrg, listOrgsForUser } from "../lib/orgs/orgs.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
-import { emailSchema, isId, nameSchema, roleSchema, slugSchema } from "../lib/validation.ts";
-import { orgEventRoutes } from "./events.ts";
+import { emailSchema, nameSchema, parseId, roleSchema, slugSchema } from "../lib/validation.ts";
 
 export const orgRoutes = new Hono<MemberEnv>();
 
-// In Hono `/x/*` also matches `/x`, so these two cover the bare paths too.
-orgRoutes.use("/orgs/*", requireAuth);
-orgRoutes.use("/orgs/:orgId/*", requireMember);
-
-// Everything under an org shares the checks above.
-orgRoutes.route("/", orgEventRoutes);
+// Auth and the member check are mounted for all of /api/orgs in src/app.ts.
 
 const createOrgBody = z.object({ name: nameSchema, slug: slugSchema });
 
@@ -72,8 +65,8 @@ orgRoutes.post("/orgs/:orgId/members", async (c) => {
 
 /** The `:userId` Member, or 404. Runs before the owner check: the order is 404 → 403. */
 async function targetMemberId(c: { req: { param: (name: "userId") => string } }, orgId: string) {
-  const userId = c.req.param("userId");
-  if (!isId(userId) || !(await isMember(orgId, userId))) {
+  const userId = parseId(c.req.param("userId"));
+  if (!userId || !(await isMember(orgId, userId))) {
     throw new ApiError("not_found", "Member not found.");
   }
   return userId;

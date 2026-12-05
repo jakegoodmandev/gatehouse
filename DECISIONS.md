@@ -13,6 +13,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Unexpected errors return 500 with code `internal_error`.** The spec lists no 500 code; the body still uses the error format and never includes internals. The log line records only the error's name and SQLSTATE, never its message.
 - **JSON bodies are capped at 1 MiB** (413 `payload_too_large`). Uploads have their own limits.
 - **Malformed input that reaches SQL is a 400.** Postgres data exceptions (SQLSTATE class 22) map to `validation_error`. Path IDs that aren't UUIDs are checked first and give 404, since they can't name anything.
+- **Path IDs are case-insensitive.** Every path ID goes through `parseId()`, which returns the lowercase UUID (or null, for a 404) before any lookup, comparison or cursor scope uses it.
 
 ## Pagination
 
@@ -64,6 +65,12 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 
 ## Events
 
+- **Time zones are IANA names, matched case-insensitively** and returned in canonical spelling (`america/toronto` → `America/Toronto`). Fixed offsets like `+05:00` are 400 `validation_error`, even though the runtime accepts them. Aliases such as `Asia/Calcutta` are kept as sent.
+- **Local times are `YYYY-MM-DDTHH:mm`, with optional `:ss`.** Anything with an offset, a `Z`, fractional seconds or an impossible date is 400 `validation_error`. They come back as `HH:mm`, or `HH:mm:ss` when the seconds aren't zero.
+- **`ends_at` after `starts_at` compares the UTC instants**, so it's correct across a DST change, and a failure is 400 `validation_error`.
+- **`description` is optional** (defaults to empty, at most 10,000 characters); `title` follows the name rule (1 to 200 characters, trimmed). PATCH fields can't be `null`.
+- **Event objects are `{id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, status, cover_url, created_at}`.**
+- **PATCH validates before it checks state**: an invalid edit to a cancelled event is 400, a valid one is 409 `event_cancelled` (400 → 409). Edits lock the event row, so concurrent edits of each end can't leave it ending before it starts.
 - **Local times are the source of truth.** Changing only `timezone` re-reads the stored local times in the new zone, recomputes UTC and checks DST again, so it can return `invalid_local_time`.
 
 ## Webhooks

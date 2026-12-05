@@ -13,15 +13,15 @@ import { ApiError } from "../lib/http/errors.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import {
   descriptionSchema,
-  isId,
   localTimeSchema,
+  parseId,
   timezoneSchema,
   titleSchema,
 } from "../lib/validation.ts";
 
 /**
  * Org-side event routes, under `/orgs/:orgId/events`. Owners and Staff both may write.
- * Mounted inside `orgRoutes`, whose middleware does the auth and Member checks.
+ * Auth and the Member check are mounted for all of /api/orgs in src/app.ts.
  */
 export const orgEventRoutes = new Hono<MemberEnv>();
 
@@ -47,8 +47,9 @@ orgEventRoutes.get("/orgs/:orgId/events", async (c) => {
 });
 
 /** The `:eventId` Event of this org, or 404. Runs before body validation: 404 → 400. */
-async function orgEvent(orgId: string, eventId: string) {
-  const event = isId(eventId) ? await getOrgEvent(orgId, eventId) : null;
+async function orgEvent(orgId: string, rawEventId: string) {
+  const eventId = parseId(rawEventId);
+  const event = eventId ? await getOrgEvent(orgId, eventId) : null;
   if (!event) throw new ApiError("not_found", "Event not found.");
   return event;
 }

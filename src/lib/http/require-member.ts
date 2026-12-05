@@ -2,19 +2,19 @@ import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AuthEnv } from "./require-auth.ts";
 import { findRole, type Role } from "../orgs/orgs.ts";
-import { isId } from "../validation.ts";
+import { parseId } from "../validation.ts";
 import { ApiError } from "./errors.ts";
 
 export type MemberEnv = AuthEnv & { Variables: { orgId: string; role: Role } };
 
 /**
- * The shared tenant access check for every route under `/orgs/:orgId`. Mount it after
- * `requireAuth`. A missing org and a non-Member get the same 404, so nobody learns that
+ * The shared tenant access check for every route under `/api/orgs/:orgId`, mounted once in
+ * `src/app.ts` after `requireAuth`. A missing org and a non-Member get the same 404, so nobody learns that
  * another tenant's org exists. Handlers read `c.var.orgId` and `c.var.role`.
  */
 export const requireMember = createMiddleware<MemberEnv>(async (c, next) => {
-  const orgId = c.req.param("orgId");
-  const role = orgId && isId(orgId) ? await findRole(orgId, c.var.user.id) : null;
+  const orgId = parseId(c.req.param("orgId"));
+  const role = orgId ? await findRole(orgId, c.var.user.id) : null;
   if (!orgId || !role) throw new ApiError("not_found", "Organization not found.");
   c.set("orgId", orgId);
   c.set("role", role);

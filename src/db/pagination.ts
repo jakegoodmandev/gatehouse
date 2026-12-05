@@ -24,9 +24,10 @@ export function afterCursor(
   sql: Sql,
   after: PageCursor | null,
   tableAlias?: string,
+  idColumn = "id",
 ): PendingQuery<Row[]> {
   if (!after) return sql``;
   const column = (name: string) => sql(tableAlias ? `${tableAlias}.${name}` : name);
-  return sql`AND (${column("created_at")}, ${column("id")}) >
+  return sql`AND (${column("created_at")}, ${column(idColumn)}) >
     (timestamptz 'epoch' + ${after.us} * interval '1 microsecond', ${after.id}::uuid)`;
 }
