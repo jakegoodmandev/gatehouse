@@ -61,11 +61,12 @@ export function parseAttendeeCsv(bytes: Uint8Array): ParseAttendeeCsvResult {
     };
   }
 
+  const columnsNeeded = Math.max(emailAt, nameAt, ticketTypeAt) + 1;
   const csv: ParsedAttendeeCsv = { rows: [], errors: [] };
   dataRows.forEach((record, index) => {
     const row = index + 1;
-    if (record.length < header.length) {
-      csv.errors.push({ row, reason: `Expected ${header.length} columns.` });
+    if (record.length < columnsNeeded) {
+      csv.errors.push({ row, reason: `Expected at least ${columnsNeeded} columns.` });
       return;
     }
     const email = emailSchema.safeParse(record[emailAt]);

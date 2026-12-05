@@ -17,8 +17,8 @@ import { orgEvent } from "./events.ts";
 
 /**
  * Door routes, under `/orgs/:orgId/events/:eventId`: check-in, the attendee list and its CSV
- * import and export. Owners
- * and Staff both may use them. Auth and the Member check are mounted in src/app.ts.
+ * import and export. Owners and Staff both may use them. Auth and the Member check are
+ * mounted in src/app.ts.
  */
 export const attendeeRoutes = new Hono<MemberEnv>();
 
@@ -68,5 +68,6 @@ attendeeRoutes.get("/orgs/:orgId/events/:eventId/attendees.csv", async (c) => {
   return c.body(csv, 200, {
     "content-type": "text/csv; charset=utf-8",
     "content-disposition": 'attachment; filename="attendees.csv"',
+    "cache-control": "no-store",
   });
 });
