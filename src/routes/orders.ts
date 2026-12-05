@@ -106,8 +106,12 @@ async function ownOrderId(c: Context<AuthEnv>): Promise<string> {
   return orderId;
 }
 
-// Any `card_number` the processor doesn't know, a missing one included, is `invalid_card`.
-const payOrderBody = z.object({ card_number: z.unknown().optional() });
+// Any parseable body without a card the processor knows (no body, `[]`, a missing or
+// non-string `card_number`) is `invalid_card`; only malformed JSON is `validation_error`.
+const payOrderBody = z.unknown();
+
+const cardNumberOf = (body: unknown): unknown =>
+  typeof body === "object" && body !== null && "card_number" in body ? body.card_number : undefined;
 
 const PAY_FAILURES: Record<PayOrderFailure, [ErrorCode, string]> = {
   not_found: ["not_found", "Order not found."],
@@ -121,12 +125,13 @@ const PAY_FAILURES: Record<PayOrderFailure, [ErrorCode, string]> = {
 orderRoutes.post("/orders/:orderId/pay", requireAuth, async (c) => {
   const orderId = await ownOrderId(c);
   const body = await readJson(c.req.raw, payOrderBody);
-  const outcome = chargeCard(body.card_number);
+  const cardNumber = cardNumberOf(body);
+  const outcome = chargeCard(cardNumber);
   if (outcome === "invalid") throw new ApiError("invalid_card", "Card number is invalid.");
   const result = await payOrder({
     orderId,
     buyer: c.var.user,
-    card: outcome === "approved" ? approvedCard(String(body.card_number)) : { outcome },
+    card: outcome === "approved" ? approvedCard(String(cardNumber)) : { outcome },
   });
   if (!result.ok) {
     const [code, message] = PAY_FAILURES[result.code];
