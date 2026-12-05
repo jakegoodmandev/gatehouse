@@ -3,7 +3,7 @@ import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
 import { createdEventId, createdTicketTypeId, eventAction } from "./test/events.ts";
 import { createdOrderId, GOOD_CARD, oneLine, payOrder } from "./test/orders.ts";
-import { addMember, changeRole, orgWithOwner } from "./test/orgs.ts";
+import { addMember, changeRole, orgWithOwner, removeMember } from "./test/orgs.ts";
 import { canDeliver, type Received, startReceiver } from "./test/receiver.ts";
 import { createdTeamId, joinTeam, removeTeamMember } from "./test/teams.ts";
 import {
@@ -230,5 +230,60 @@ describe.runIf(canDeliver)("Lead Webhook deliveries", () => {
     expect(
       await receivedOrderIds(leadReceiver, orgReceiver, [led, ledChild, other, noTeam]),
     ).toEqual([led, ledChild].toSorted());
+  });
+
+  it("receive nothing once their creator leads nothing, or has left the org", async () => {
+    const { owner, orgId, teamId, lead, staff } = await orgWithLead();
+    const leaver = await staff();
+    await joinTeam(orgId, teamId, owner.token, leaver.id, "lead");
+    const orgReceiver = await hooked(orgId, owner.token);
+    const demotedReceiver = await hooked(orgId, lead.token);
+    const leaverReceiver = await hooked(orgId, leaver.token);
+    const sale = await eventOnSale(orgId, owner.token, teamId);
+
+    await joinTeam(orgId, await createdTeamId(orgId, owner.token), owner.token, lead.id, "member");
+    expect((await removeTeamMember(orgId, teamId, lead.id, owner.token)).status).toBe(204);
+    expect((await removeMember(orgId, leaver.id, owner.token)).status).toBe(204);
+    const orderId = await paidOrder(sale);
+
+    await receivedOrderIds(demotedReceiver, orgReceiver, [orderId]);
+    expect(demotedReceiver.received).toHaveLength(0);
+    expect(leaverReceiver.received).toHaveLength(0);
+  });
+
+  it("don't widen when their creator becomes an Owner", async () => {
+    const { owner, orgId, teamId, lead } = await orgWithLead();
+    const otherTeam = await createdTeamId(orgId, owner.token);
+    const orgReceiver = await hooked(orgId, owner.token);
+    const leadReceiver = await hooked(orgId, lead.token);
+    expect((await changeRole(orgId, lead.id, owner.token, { role: "owner" })).status).toBe(200);
+
+    const led = await paidOrder(await eventOnSale(orgId, owner.token, teamId));
+    const other = await paidOrder(await eventOnSale(orgId, owner.token, otherTeam));
+
+    expect(await receivedOrderIds(leadReceiver, orgReceiver, [led, other])).toEqual([led]);
+  });
+});
+
+describe.runIf(canDeliver)("Org Webhook deliveries", () => {
+  it("keep receiving everything after their creator is demoted or removed", async () => {
+    const { owner, orgId, teamId, staff } = await orgWithLead();
+    const demoted = await staff();
+    const removed = await staff();
+    for (const user of [demoted, removed]) {
+      expect((await changeRole(orgId, user.id, owner.token, { role: "owner" })).status).toBe(200);
+    }
+    const watcher = await hooked(orgId, owner.token);
+    const demotedReceiver = await hooked(orgId, demoted.token);
+    const removedReceiver = await hooked(orgId, removed.token);
+    expect((await changeRole(orgId, demoted.id, owner.token, { role: "staff" })).status).toBe(200);
+    expect((await removeMember(orgId, removed.id, owner.token)).status).toBe(204);
+
+    const teamOrder = await paidOrder(await eventOnSale(orgId, owner.token, teamId));
+    const noTeamOrder = await paidOrder(await eventOnSale(orgId, owner.token, null));
+
+    const expected = [teamOrder, noTeamOrder].toSorted();
+    expect(await receivedOrderIds(demotedReceiver, watcher, expected)).toEqual(expected);
+    expect(await receivedOrderIds(removedReceiver, watcher, expected)).toEqual(expected);
   });
 });
