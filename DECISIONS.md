@@ -90,6 +90,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Ticket types can be added to and edited on published events.** Only cancellation freezes them.
 - **Publishing and cancelling lock the event row**; ticket type changes take a share lock on it, so a publish never races the first ticket type and nothing changes a ticket type after its event is cancelled.
 - **Cancelling a cancelled event is 409 `event_cancelled`**, as the spec says. Concurrent cancels are one conditional update each, so exactly one gets 200.
+- **The Event Scope seam exists before Teams do.** `requireMember` resolves `c.var.eventScope` once per request, org routes find events only through `orgEvent()` → `findEventInScope`, and org lists add `coveredEventsCondition`. `getOrgEvent` is gone, so a route can't bypass the seam. Until #25, every Member covers every event, Owners lead everywhere and Staff lead nowhere, so "sees everything" never means "leads everything".
 - **The public routes ignore any `Authorization` header**, so a member sees drafts only through the org routes. `?org=` with an unknown or malformed slug gives an empty list.
 
 ## Webhooks

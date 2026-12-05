@@ -1,9 +1,10 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
   cancelEvent,
   createEvent,
-  getOrgEvent,
+  findEventInScope,
   listOrgEvents,
   publishEvent,
   type ScheduleFailure,
@@ -44,25 +45,25 @@ orgEventRoutes.post("/orgs/:orgId/events", async (c) => {
 });
 
 orgEventRoutes.get("/orgs/:orgId/events", async (c) => {
-  const scope = `org-events:${c.var.orgId}`;
-  const page = parsePageQuery(c.req.query(), scope);
-  return c.json(await listOrgEvents(c.var.orgId, page, scope));
+  const cursorScope = `org-events:${c.var.orgId}`;
+  const page = parsePageQuery(c.req.query(), cursorScope);
+  return c.json(await listOrgEvents(c.var.eventScope, c.var.orgId, page, cursorScope));
 });
 
 /**
- * The `:eventId` Event of this org, or 404. Runs before body validation: 404 → 400.
- * The one org event lookup: every org route that takes an event calls it, so team scope
- * (ADR 0003, `findEventInScope`) is applied here and nowhere else.
+ * The `:eventId` Event of this org within the caller's Event Scope, or 404. Runs before
+ * body validation: 404 → 400. Every org route that takes an event calls it, so scope
+ * (ADR 0003) is applied through `findEventInScope` and nowhere else.
  */
-export async function orgEvent(orgId: string, rawEventId: string) {
-  const eventId = parseId(rawEventId);
-  const event = eventId ? await getOrgEvent(orgId, eventId) : null;
+export async function orgEvent(c: Context<MemberEnv>) {
+  const eventId = parseId(c.req.param("eventId"));
+  const event = eventId ? await findEventInScope(c.var.eventScope, c.var.orgId, eventId) : null;
   if (!event) throw new ApiError("not_found", "Event not found.");
   return event;
 }
 
 orgEventRoutes.get("/orgs/:orgId/events/:eventId", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   return c.json({ event, ticket_types: await listTicketTypes(event.id) });
 });
 
@@ -71,7 +72,7 @@ const updateEventBody = createEventBody
   .extend({ description: descriptionSchema.optional() });
 
 orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   const body = await readJson(c.req.raw, updateEventBody);
   const result = await updateEvent(c.var.orgId, event.id, body);
   if (!result.ok) {
@@ -85,7 +86,7 @@ orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
 });
 
 orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   const result = await publishEvent(c.var.orgId, event.id);
   if (!result.ok) {
     if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
@@ -98,7 +99,7 @@ orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
 });
 
 orgEventRoutes.post("/orgs/:orgId/events/:eventId/cancel", async (c) => {
-  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const event = await orgEvent(c);
   assertOwner(c);
   const result = await cancelEvent(c.var.orgId, event.id);
   if (!result.ok) {

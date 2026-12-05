@@ -2,6 +2,7 @@ import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 import { toUtc } from "./local-time.ts";
+import { coveredEventsCondition, type EventScope } from "./scope.ts";
 
 export type EventStatus = "draft" | "published" | "cancelled";
 
@@ -109,28 +110,39 @@ export async function createEvent(
   return { ok: true, event: toEvent(row) };
 }
 
-/** A page of an Organization's Events in every status, oldest first. */
+/** A page of an Organization's Events in every status within the scope, oldest first. */
 export async function listOrgEvents(
+  scope: EventScope,
   orgId: string,
   page: PageRequest,
-  scope: string,
+  cursorScope: string,
 ): Promise<Page<Event>> {
   const sql = db();
   const rows = await sql<(EventRow & { sort_us: number })[]>`
     SELECT ${sql(EVENT_COLUMNS)}, ${sortKey(sql)}
     FROM events
-    WHERE org_id = ${orgId} ${afterCursor(sql, page.after)}
+    WHERE org_id = ${orgId} ${coveredEventsCondition(sql, scope)}
+      ${afterCursor(sql, page.after)}
     ORDER BY created_at, id
     LIMIT ${page.limit + 1}`;
-  const built = buildPage(rows, page.limit, scope);
+  const built = buildPage(rows, page.limit, cursorScope);
   return { next_cursor: built.next_cursor, items: built.items.map(toEvent) };
 }
 
-/** An Organization's Event in any status, or null if it doesn't exist in that org. */
-export async function getOrgEvent(orgId: string, eventId: string): Promise<Event | null> {
+/**
+ * An Organization's Event in any status, or null if it isn't in that org or isn't covered
+ * by the caller's scope. The only org event lookup (ADR 0003): routes never query events
+ * by id any other way.
+ */
+export async function findEventInScope(
+  scope: EventScope,
+  orgId: string,
+  eventId: string,
+): Promise<Event | null> {
   const sql = db();
   const [row] = await sql<EventRow[]>`
-    SELECT ${sql(EVENT_COLUMNS)} FROM events WHERE id = ${eventId} AND org_id = ${orgId}`;
+    SELECT ${sql(EVENT_COLUMNS)} FROM events
+    WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(sql, scope)}`;
   return row ? toEvent(row) : null;
 }
 
