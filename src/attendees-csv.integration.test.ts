@@ -25,6 +25,9 @@ const importCsv = (orgId: string, eventId: string, token: string, csv: string | 
   });
 };
 
+/** One valid data row for a ticket type named General. */
+const row = (i: number) => `a${i}@x.com,A,General\n`;
+
 async function attendees(orgId: string, eventId: string, token: string) {
   const response = await api(`/api/orgs/${orgId}/events/${eventId}/attendees`, authed(token));
   expect(response.status).toBe(200);
@@ -159,7 +162,6 @@ describe("attendee CSV import", () => {
   it("returns 413 for a file over 1,048,576 bytes or more than 1,000 rows", async () => {
     const sale = await onSale({ name: "General", quantity: 2000 });
     const header = "email,name,ticket_type\n";
-    const row = (i: number) => `a${i}@x.com,A,General\n`;
     const rows = (n: number) => header + Array.from({ length: n }, (_, i) => row(i)).join("");
     const padded = header + row(0) + "x".repeat(1_048_576);
 
@@ -284,7 +286,7 @@ describe("attendee CSV export", () => {
     const nameCells = response.text
       .split("\r\n")
       .slice(1, -1)
-      .map((line) => line.split(",")[2]);
+      .map((line) => line.split(",")[2] ?? "");
     expect(nameCells.toSorted()).toEqual(
       ['"\'=HYPERLINK(""http://x"")"', "'+1", "'-2", "'@SUM(A1)", "Plain"].toSorted(),
     );
