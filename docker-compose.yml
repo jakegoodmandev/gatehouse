@@ -57,6 +57,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Healthy once /api/health answers, so `bun start` returns only when the API is ready.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://localhost:8080/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 1s
+      timeout: 3s
+      retries: 60
     restart: unless-stopped
 
 volumes:

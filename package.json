@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "bun src/index.ts",
+    "logs": "docker compose logs --follow api",
+    "reset": "docker compose down --volumes",
+    "start": "docker compose up --build --detach --wait",
+    "stop": "docker compose down",
     "test": "bun --bun vitest run",
     "test:integration": "bun --bun vitest run --config vitest.integration.config.ts",
     "typecheck": "bun check",
