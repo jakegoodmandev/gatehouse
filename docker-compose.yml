@@ -52,6 +52,10 @@ services:
       ORDER_HOLD_SECONDS: "${ORDER_HOLD_SECONDS:-600}"
       WEBHOOK_RETRY_BASE_SECONDS: "${WEBHOOK_RETRY_BASE_SECONDS:-2}"
       WEBHOOK_ALLOWED_HOSTS: "${WEBHOOK_ALLOWED_HOSTS:-}"
+    # Lets a test receiver on the host be reached as host.docker.internal on Linux too.
+    # It is still blocked as a private address unless WEBHOOK_ALLOWED_HOSTS lists it.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - secrets:/secrets:ro
     depends_on:

@@ -83,8 +83,10 @@ describe("webhook registration", () => {
     ];
     for (const body of bad) {
       const response = await createWebhook(orgId, owner.token, body);
-      expect(response.status, JSON.stringify(body).slice(0, 80)).toBe(400);
-      expect(response.body).toMatchObject({ error: { code: "validation_error" } });
+      expect({ body, status: response.status, error: response.body }).toMatchObject({
+        status: 400,
+        error: { error: { code: "validation_error" } },
+      });
     }
   });
 
@@ -100,5 +102,30 @@ describe("webhook registration", () => {
     expect(second.body).toMatchObject({ next_cursor: null });
     expect((second.body as { items: unknown[] }).items).toHaveLength(1);
     expect((await listWebhooks(orgId, owner.token, "?cursor=junk")).status).toBe(400);
+  });
+});
+
+describe("webhook URL rules at registration", () => {
+  it.each([
+    "http://127.0.0.1/hook",
+    "http://localhost:8080/hook",
+    "http://LOCALHOST/hook",
+    "http://10.0.0.5/hook",
+    "http://172.20.1.1/hook",
+    "http://192.168.0.10/hook",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://metadata.google.internal/computeMetadata/v1/",
+    "http://[::1]/hook",
+    "http://[fd00:ec2::254]/hook",
+    "http://[::ffff:127.0.0.1]/hook",
+    "http://2130706433/hook",
+    "http://0x7f.0.0.1/hook",
+    "http://0/hook",
+    "http://localtest.me/hook",
+  ])("rejects %s with 400", async (url) => {
+    const { owner, orgId } = await orgWithOwner();
+    const response = await createWebhook(orgId, owner.token, { url, events: ["order.paid"] });
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ error: { code: "validation_error" } });
   });
 });

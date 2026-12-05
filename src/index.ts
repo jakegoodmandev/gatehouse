@@ -7,6 +7,7 @@ import { applySchema, waitForDatabase } from "./db/migrate.ts";
 import { purgeStaleAuthRows } from "./lib/auth/login.ts";
 import { warmDummyHash } from "./lib/auth/passwords.ts";
 import { setCursorKey } from "./lib/pagination.ts";
+import { startDeliveryWorker } from "./lib/webhooks/worker.ts";
 
 const env = config();
 const sql = db();
@@ -22,6 +23,8 @@ const purgeTimer = setInterval(() => {
   });
 }, 60_000);
 
+const deliveryWorker = startDeliveryWorker();
+
 const app = createApp();
 const server = Bun.serve({ port: env.PORT, fetch: app.fetch });
 console.log(JSON.stringify({ level: "info", msg: "listening", port: server.port }));
@@ -29,6 +32,7 @@ console.log(JSON.stringify({ level: "info", msg: "listening", port: server.port 
 async function shutdown(): Promise<void> {
   clearInterval(purgeTimer);
   await server.stop();
+  await deliveryWorker.stop();
   await sql.end({ timeout: 5 });
   process.exit(0);
 }
