@@ -1,15 +1,33 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
-import { addMember, orgWithOwner } from "./test/orgs.ts";
-import { createdTeamId, joinTeam } from "./test/teams.ts";
-import { createWebhook, PUBLIC_URL } from "./test/webhooks.ts";
+import { addMember, changeRole, orgWithOwner } from "./test/orgs.ts";
+import { createdTeamId, joinTeam, removeTeamMember } from "./test/teams.ts";
+import {
+  createWebhook,
+  deleteWebhook,
+  listDeliveries,
+  listWebhooks,
+  PUBLIC_URL,
+} from "./test/webhooks.ts";
 
 const createdWebhook = z.object({
   webhook: z.object({ id: z.string(), kind: z.string(), created_by: z.string() }),
 });
 
 const hookBody = { url: PUBLIC_URL, events: ["order.paid"] };
+
+async function hookId(orgId: string, token: string) {
+  const response = await createWebhook(orgId, token, hookBody);
+  if (response.status !== 201) throw new Error(`create webhook failed: ${response.status}`);
+  return createdWebhook.parse(response.body).webhook.id;
+}
+
+const ids = (body: unknown) =>
+  z
+    .object({ items: z.array(z.object({ id: z.string() })) })
+    .parse(body)
+    .items.map((item) => item.id);
 
 /** An org with a team, and a Staff member who leads it. */
 async function orgWithLead() {
@@ -47,5 +65,94 @@ describe("Lead Webhooks", () => {
 
     expect(created.status).toBe(201);
     expect(createdWebhook.parse(created.body).webhook.kind).toBe("org");
+  });
+
+  it("shows a Lead only their own Lead Webhooks; others are 404", async () => {
+    const { owner, orgId, teamId, lead, staff } = await orgWithLead();
+    const otherLead = await staff();
+    await joinTeam(orgId, teamId, owner.token, otherLead.id, "lead");
+    const own = await hookId(orgId, lead.token);
+    const orgHook = await hookId(orgId, owner.token);
+    const theirs = await hookId(orgId, otherLead.token);
+
+    const listed = await listWebhooks(orgId, lead.token);
+    expect(listed.status).toBe(200);
+    expect(ids(listed.body)).toEqual([own]);
+    for (const id of [orgHook, theirs]) {
+      expect((await listDeliveries(orgId, id, lead.token)).status).toBe(404);
+      expect((await deleteWebhook(orgId, id, lead.token)).status).toBe(404);
+    }
+
+    const deliveries = await listDeliveries(orgId, own, lead.token);
+    expect(deliveries).toMatchObject({ status: 200, body: { items: [], next_cursor: null } });
+    expect((await deleteWebhook(orgId, own, lead.token)).status).toBe(204);
+    expect(ids((await listWebhooks(orgId, owner.token)).body)).toEqual([orgHook, theirs]);
+  });
+
+  it("lets Owners list, read and delete every Webhook, Lead Webhooks included", async () => {
+    const { owner, orgId, lead } = await orgWithLead();
+    const orgHook = await hookId(orgId, owner.token);
+    const leadHook = await hookId(orgId, lead.token);
+
+    expect(ids((await listWebhooks(orgId, owner.token)).body)).toEqual([orgHook, leadHook]);
+    expect((await listDeliveries(orgId, leadHook, owner.token)).status).toBe(200);
+    expect((await deleteWebhook(orgId, leadHook, owner.token)).status).toBe(204);
+    expect(ids((await listWebhooks(orgId, lead.token)).body)).toEqual([]);
+  });
+
+  it("gives Staff who lead nothing 403 on every webhook route", async () => {
+    const { owner, orgId, teamId, lead, staff } = await orgWithLead();
+    const unscoped = await staff();
+    const teamMember = await staff();
+    await joinTeam(orgId, teamId, owner.token, teamMember.id, "member");
+    const leadHook = await hookId(orgId, lead.token);
+
+    for (const user of [unscoped, teamMember]) {
+      expect((await createWebhook(orgId, user.token, hookBody)).status).toBe(403);
+      expect((await createWebhook(orgId, user.token, { url: 1 })).status).toBe(403);
+      expect((await listWebhooks(orgId, user.token)).status).toBe(403);
+      expect((await listDeliveries(orgId, leadHook, user.token)).status).toBe(403);
+      expect((await deleteWebhook(orgId, leadHook, user.token)).status).toBe(403);
+    }
+  });
+
+  it("validates a Lead's body after the Lead check (403 before 400)", async () => {
+    const { orgId, lead } = await orgWithLead();
+    const response = await createWebhook(orgId, lead.token, { url: "not a url" });
+    expect(response.status).toBe(400);
+  });
+
+  it("hides a demoted Owner's Org Webhook from them, though they now Lead", async () => {
+    const { owner, orgId, teamId } = await orgWithLead();
+    const coOwner = await registeredUser("CoOwner");
+    await addMember(orgId, owner.token, { email: coOwner.email, role: "owner" });
+    const orgHook = await hookId(orgId, coOwner.token);
+    await joinTeam(orgId, teamId, owner.token, coOwner.id, "lead");
+    expect((await changeRole(orgId, coOwner.id, owner.token, { role: "staff" })).status).toBe(200);
+
+    expect(ids((await listWebhooks(orgId, coOwner.token)).body)).toEqual([]);
+    expect((await listDeliveries(orgId, orgHook, coOwner.token)).status).toBe(404);
+    expect((await deleteWebhook(orgId, orgHook, coOwner.token)).status).toBe(404);
+  });
+
+  it("gives a Lead who loses their last lead role 403, and keeps their Webhooks", async () => {
+    const { owner, orgId, teamId, lead } = await orgWithLead();
+    const leadHook = await hookId(orgId, lead.token);
+    await joinTeam(orgId, await createdTeamId(orgId, owner.token), owner.token, lead.id, "member");
+    expect((await removeTeamMember(orgId, teamId, lead.id, owner.token)).status).toBe(204);
+
+    expect((await listWebhooks(orgId, lead.token)).status).toBe(403);
+    expect((await listDeliveries(orgId, leadHook, lead.token)).status).toBe(403);
+    expect(ids((await listWebhooks(orgId, owner.token)).body)).toEqual([leadHook]);
+  });
+
+  it("scopes a Lead's list cursor to their own list", async () => {
+    const { owner, orgId, lead } = await orgWithLead();
+    await hookId(orgId, owner.token);
+    await hookId(orgId, owner.token);
+    const ownerPage = await listWebhooks(orgId, owner.token, "?limit=1");
+    const { next_cursor } = z.object({ next_cursor: z.string() }).parse(ownerPage.body);
+
+    expect((await listWebhooks(orgId, lead.token, `?cursor=${next_cursor}`)).status).toBe(400);
   });
 });
