@@ -62,6 +62,10 @@ The day started on Claude Code: the orchestrator and implementers were Claude Co
 - `scripts/agents/tell.sh` replaced `SendMessage`: it types a message into another agent's Rex session.
 - `scripts/agents/spawn-ticket.sh` defaults to `AGENT=opencode` (`AGENT=claude` still works).
 
+## OpenCode → Claude Code
+
+At about 15:57 ET, once every ticket had merged and the Claude allowance had reset, the OpenCode orchestrator wrote [`docs/agents/handoff-claude.md`](docs/agents/handoff-claude.md), and a fresh Claude Code orchestrator finished the submission: it confirmed the final check of `main`, closed issue #1, and rendered the transcripts.
+
 ## Rex
 
 Rex is a terminal multiplexer that agents can drive. Each agent runs in a named Rex session (`main`, `t-08-webhooks`, ...). `rex new` starts one in a worktree with its environment, `rex send` and `rex send-key` type into it, and `rex kill` ends it. This is what lets one agent start, message and clean up others, whatever the agent CLI.
@@ -76,6 +80,8 @@ Rex is a terminal multiplexer that agents can drive. Each agent runs in a named 
 | [`.claude/settings.json`](.claude/settings.json) | Claude Code permission rules for the orchestrator's cleanup commands |
 | [`docs/agents/orchestration.md`](docs/agents/orchestration.md) | Orchestrator roles, rules and loop |
 | [`docs/agents/handoff-opencode.md`](docs/agents/handoff-opencode.md) | The mid-day Claude Code → OpenCode handoff, as written |
+| [`docs/agents/handoff-claude.md`](docs/agents/handoff-claude.md) | The late-day OpenCode → Claude Code handoff, as written |
+| [`scripts/agents/render-transcript.py`](scripts/agents/render-transcript.py) | Renders Claude Code JSONL and OpenCode exports to redacted Markdown in [`transcripts/`](transcripts/) |
 | [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md), [`triage-labels.md`](docs/agents/triage-labels.md), [`domain.md`](docs/agents/domain.md) | How the skills use GitHub Issues, labels and the domain docs |
 | [`docs/agents/memory/`](docs/agents/memory/) | The orchestrator's Claude Code memory notes (role, PR review workflow, stack baseline, end-of-day submission), copied from `~/.claude/projects/…/memory/` |
 | [`scripts/agents/spawn-ticket.sh`](scripts/agents/spawn-ticket.sh) | Worktree + Rex session + agent for one ticket, with an isolated port and compose project |
@@ -97,4 +103,4 @@ Rex is a terminal multiplexer that agents can drive. Each agent runs in a named 
 
 ## Conversations
 
-The day's agent transcripts are submitted separately: Claude Code sessions from `~/.claude/projects/` (orchestrator and one directory per implementer worktree) and OpenCode sessions exported with `opencode session`, rendered as Markdown with secrets and personal details removed.
+The day's agent transcripts are in [`transcripts/`](transcripts/README.md): Claude Code sessions from `~/.claude/projects/` (orchestrator and one directory per implementer worktree) and OpenCode sessions exported with `opencode session export`, with all subagents. They are rendered as Markdown with secrets and personal details removed.
