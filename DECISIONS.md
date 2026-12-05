@@ -59,7 +59,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Slugs are not normalized.** `Acme` or a slug with spaces is a 400, not silently lowercased.
 - **`GET /orgs` items are flat**: the org's fields plus the caller's `role` (`{id, name, slug, created_at, role}`), ordered by the org's creation time. Members are listed in the order they joined.
 - **A target who isn't a Member is checked before the Owner check.** `PATCH`/`DELETE /members/{userId}` for a non-member gives 404 even to Staff, following 404 → 403. Staff can already see the member list, so this reveals nothing.
-- **Last-owner checks lock the org row** (`FOR NO KEY UPDATE`) and count Owners under it. The caller's Owner role is checked again under the lock, after the last-owner check: when two Owners demote or remove each other at once, the loser gets 409 `last_owner`, and with three or more Owners a caller demoted a moment earlier gets 403.
+- **Last-owner checks lock the org row** (`FOR NO KEY UPDATE`) and count Owners under it. The caller's Owner role is checked again under the lock, after the last-owner check: when two Owners demote or remove each other at once, the loser gets 409 `last_owner`. Otherwise a caller demoted a moment earlier gets 403, and one removed a moment earlier gets 404. Adding a member takes the same lock and re-check.
 - **Owners may demote or remove themselves** while another Owner remains. Staff can't leave on their own: removing a member is Owner-only.
 
 ## Events

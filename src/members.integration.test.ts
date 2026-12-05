@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { registeredUser, uniqueEmail } from "./test/auth.ts";
 import { api } from "./test/http.ts";
 import {
@@ -13,7 +14,9 @@ import {
   uniqueSlug,
 } from "./test/orgs.ts";
 
-type Page = { items: unknown[]; next_cursor: string | null };
+const page = z.object({ items: z.array(z.unknown()), next_cursor: z.string().nullable() });
+const orgBody = z.object({ org: z.object({ id: z.string() }).loose() });
+const memberRoles = z.object({ items: z.array(z.object({ role: z.string() })) });
 
 describe("GET /api/orgs", () => {
   it("lists only the caller's orgs, oldest first, each with the caller's role", async () => {
@@ -27,7 +30,7 @@ describe("GET /api/orgs", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
       items: [
-        { ...(owned.body as { org: object }).org, role: "owner" },
+        { ...orgBody.parse(owned.body).org, role: "owner" },
         expect.objectContaining({ id: other.orgId, role: "staff" }),
       ],
       next_cursor: null,
@@ -40,7 +43,7 @@ describe("GET /api/orgs", () => {
       await createOrg(user.token, { name: `Org ${i}`, slug: uniqueSlug() });
     }
     const first = await api("/api/orgs?limit=2", authed(user.token));
-    const firstPage = first.body as Page;
+    const firstPage = page.parse(first.body);
     expect(firstPage.items).toHaveLength(2);
     expect(firstPage.next_cursor).toEqual(expect.any(String));
     const second = await api(
@@ -128,7 +131,7 @@ describe("GET /api/orgs/{orgId}/members", () => {
   it("paginates", async () => {
     const { orgId, owner } = await orgWithMember("staff");
     const first = await api(`/api/orgs/${orgId}/members?limit=1`, authed(owner.token));
-    const cursor = (first.body as Page).next_cursor ?? "";
+    const cursor = page.parse(first.body).next_cursor ?? "";
     const second = await api(
       `/api/orgs/${orgId}/members?limit=1&cursor=${encodeURIComponent(cursor)}`,
       authed(owner.token),
@@ -253,7 +256,7 @@ describe("PATCH /api/orgs/{orgId}/members/{userId}", () => {
         error: { code: "last_owner" },
       });
       const members = await api(`/api/orgs/${orgId}/members`, authed(owner.token));
-      const roles = (members.body as { items: { role: string }[] }).items.map((m) => m.role);
+      const roles = memberRoles.parse(members.body).items.map((m) => m.role);
       expect(roles.filter((role) => role === "owner")).toHaveLength(1);
     }
   });

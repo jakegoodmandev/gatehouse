@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
 import { api } from "./test/http.ts";
 import { authed, createOrg, uniqueSlug } from "./test/orgs.ts";
@@ -70,7 +71,7 @@ describe("POST /api/orgs", () => {
   it("makes the creator an owner", async () => {
     const user = await registeredUser();
     const created = await createOrg(user.token, { name: "Acme", slug: uniqueSlug() });
-    const { org } = created.body as { org: { id: string } };
+    const { org } = z.object({ org: z.object({ id: z.string() }) }).parse(created.body);
     const members = await api(`/api/orgs/${org.id}/members`, authed(user.token));
     expect(members.status).toBe(200);
     expect(members.body).toEqual({

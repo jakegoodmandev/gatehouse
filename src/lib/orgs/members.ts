@@ -37,28 +37,6 @@ export async function isMember(orgId: string, userId: string): Promise<boolean> 
   return row !== undefined;
 }
 
-export type AddMemberResult =
-  { ok: true; member: Member } | { ok: false; code: "not_found" | "already_member" };
-
-/** Adds the user with this (lowercase) email to the Organization. */
-export async function addMember(
-  orgId: string,
-  email: string,
-  role: Role,
-): Promise<AddMemberResult> {
-  const sql = db();
-  const [user] = await sql<UserRow[]>`
-    SELECT id, email, name, created_at FROM users WHERE email = ${email}`;
-  if (!user) return { ok: false, code: "not_found" };
-  // The primary key decides concurrent adds of one user.
-  const [added] = await sql`
-    INSERT INTO org_members (org_id, user_id, role) VALUES (${orgId}, ${user.id}, ${role})
-    ON CONFLICT (org_id, user_id) DO NOTHING
-    RETURNING role`;
-  if (!added) return { ok: false, code: "already_member" };
-  return { ok: true, member: { user: toUser(user), role } };
-}
-
 /**
  * Locks the Organization so changes that could drop its last Owner run one at a time,
  * then returns the target's and the actor's current roles (null if not a Member).
@@ -81,8 +59,9 @@ async function isLastOwner(tx: TransactionSql, orgId: string): Promise<boolean> 
 
 /**
  * Codes for a change that could drop an Owner. The actor's Owner role was checked before
- * the lock; it is checked again under it, after `last_owner`, so when two Owners demote each
- * other at once the loser gets 409 `last_owner` (as the spec says) rather than 403.
+ * the lock; it is checked again under it, after `last_owner`, so when two Owners demote or
+ * remove each other at once the loser gets 409 `last_owner` (as the spec says) rather than
+ * 403, or 404 for a caller who was removed.
  */
 export type MemberChangeFailure = "not_found" | "last_owner" | "forbidden";
 
@@ -102,6 +81,7 @@ export async function changeMemberRole(
     if (current.target === "owner" && role !== "owner" && (await isLastOwner(tx, orgId))) {
       return { ok: false, code: "last_owner" };
     }
+    if (!current.actor) return { ok: false, code: "not_found" };
     if (current.actor !== "owner") return { ok: false, code: "forbidden" };
     const [row] = await tx<MemberRow[]>`
       WITH updated AS (
@@ -130,8 +110,36 @@ export async function removeMember(
     if (current.target === "owner" && (await isLastOwner(tx, orgId))) {
       return { ok: false, code: "last_owner" };
     }
+    if (!current.actor) return { ok: false, code: "not_found" };
     if (current.actor !== "owner") return { ok: false, code: "forbidden" };
     await tx`DELETE FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId}`;
     return { ok: true };
+  });
+}
+
+export type AddMemberResult =
+  { ok: true; member: Member } | { ok: false; code: "not_found" | "already_member" | "forbidden" };
+
+/** Adds the user with this (lowercase) email to the Organization on behalf of an Owner. */
+export async function addMember(
+  orgId: string,
+  actorId: string,
+  email: string,
+  role: Role,
+): Promise<AddMemberResult> {
+  return db().begin(async (tx): Promise<AddMemberResult> => {
+    // Under the org lock, so an Owner demoted a moment ago can't still add members.
+    const { actor } = await lockOrgRoles(tx, orgId, actorId, actorId);
+    if (!actor) return { ok: false, code: "not_found" };
+    if (actor !== "owner") return { ok: false, code: "forbidden" };
+    const [user] = await tx<UserRow[]>`
+      SELECT id, email, name, created_at FROM users WHERE email = ${email}`;
+    if (!user) return { ok: false, code: "not_found" };
+    const [added] = await tx`
+      INSERT INTO org_members (org_id, user_id, role) VALUES (${orgId}, ${user.id}, ${role})
+      ON CONFLICT (org_id, user_id) DO NOTHING
+      RETURNING role`;
+    if (!added) return { ok: false, code: "already_member" };
+    return { ok: true, member: { user: toUser(user), role } };
   });
 }

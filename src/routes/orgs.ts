@@ -18,9 +18,8 @@ import { emailSchema, isId, nameSchema, roleSchema, slugSchema } from "../lib/va
 
 export const orgRoutes = new Hono<MemberEnv>();
 
-orgRoutes.use("/orgs", requireAuth);
+// In Hono `/x/*` also matches `/x`, so these two cover the bare paths too.
 orgRoutes.use("/orgs/*", requireAuth);
-orgRoutes.use("/orgs/:orgId", requireMember);
 orgRoutes.use("/orgs/:orgId/*", requireMember);
 
 const createOrgBody = z.object({ name: nameSchema, slug: slugSchema });
@@ -55,11 +54,14 @@ const addMemberBody = z.object({ email: emailSchema, role: roleSchema });
 orgRoutes.post("/orgs/:orgId/members", async (c) => {
   assertOwner(c);
   const body = await readJson(c.req.raw, addMemberBody);
-  const result = await addMember(c.var.orgId, body.email, body.role);
+  const result = await addMember(c.var.orgId, c.var.user.id, body.email, body.role);
   if (!result.ok) {
-    throw result.code === "not_found"
-      ? new ApiError("not_found", "No user has this email.")
-      : new ApiError("already_member", "This user is already a member.");
+    if (result.code === "already_member") {
+      throw new ApiError("already_member", "This user is already a member.");
+    }
+    throw result.code === "forbidden"
+      ? new ApiError("forbidden", "Only owners can do this.")
+      : new ApiError("not_found", "No user has this email.");
   }
   return c.json(result.member, 201);
 });
@@ -92,13 +94,10 @@ orgRoutes.delete("/orgs/:orgId/members/:userId", async (c) => {
   return c.body(null, 204);
 });
 
-function memberChangeError(code: MemberChangeFailure): ApiError {
-  switch (code) {
-    case "last_owner":
-      return new ApiError("last_owner", "An organization must keep at least one owner.");
-    case "forbidden":
-      return new ApiError("forbidden", "Only owners can do this.");
-    case "not_found":
-      return new ApiError("not_found", "Member not found.");
-  }
-}
+const MEMBER_CHANGE_ERRORS: Record<MemberChangeFailure, () => ApiError> = {
+  last_owner: () => new ApiError("last_owner", "An organization must keep at least one owner."),
+  forbidden: () => new ApiError("forbidden", "Only owners can do this."),
+  not_found: () => new ApiError("not_found", "Member not found."),
+};
+
+const memberChangeError = (code: MemberChangeFailure): ApiError => MEMBER_CHANGE_ERRORS[code]();
