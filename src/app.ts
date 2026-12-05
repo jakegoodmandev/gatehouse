@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ApiError, errorBody } from "./lib/http/errors.ts";
+import { requireAuth } from "./lib/http/require-auth.ts";
+import { requireMember } from "./lib/http/require-member.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { healthRoutes } from "./routes/health.ts";
 import { orgRoutes } from "./routes/orgs.ts";
@@ -20,6 +22,11 @@ export function createApp(): Hono {
 
   app.route("/api", healthRoutes);
   app.route("/api", authRoutes);
+  // Everything under /api/orgs needs a token, and everything inside one org needs
+  // membership (404 otherwise), whichever route file defines it. In Hono `/x/*` also
+  // matches `/x`, so these cover the bare paths too.
+  app.use("/api/orgs/*", requireAuth);
+  app.use("/api/orgs/:orgId/*", requireMember);
   app.route("/api", orgRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));

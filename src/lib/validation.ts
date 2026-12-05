@@ -3,8 +3,13 @@ import { z } from "zod";
 /** Resource IDs are UUIDs. A path ID that isn't one names nothing, so treat it as 404. */
 export const idSchema = z.uuid();
 
-export function isId(value: string): boolean {
-  return idSchema.safeParse(value).success;
+/**
+ * A path ID in its canonical (lowercase) form, or null if it isn't a UUID. Postgres accepts
+ * either case but returns lowercase, so every path ID goes through here before it is used
+ * in a comparison, a lookup or a cursor scope.
+ */
+export function parseId(value: string | undefined): string | null {
+  return value !== undefined && idSchema.safeParse(value).success ? value.toLowerCase() : null;
 }
 
 /** Emails are compared case-insensitively, so they are stored lowercase. */

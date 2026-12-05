@@ -217,6 +217,16 @@ describe("PATCH /api/orgs/{orgId}/members/{userId}", () => {
     }
   });
 
+  it("accepts org and user ids in uppercase", async () => {
+    const { orgId, owner, member } = await orgWithMember("staff");
+    const upperOrg = orgId.toUpperCase();
+    const upperUser = member.id.toUpperCase();
+    const patched = await changeRole(upperOrg, upperUser, owner.token, { role: "owner" });
+    expect(patched.status).toBe(200);
+    expect(patched.body).toMatchObject({ user: { id: member.id }, role: "owner" });
+    expect((await removeMember(upperOrg, upperUser, owner.token)).status).toBe(204);
+  });
+
   it("gives staff 403 forbidden", async () => {
     const { orgId, owner, member } = await orgWithMember("staff");
     const response = await changeRole(orgId, owner.id, member.token, { role: "staff" });

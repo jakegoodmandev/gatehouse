@@ -1,7 +1,7 @@
 import type { TransactionSql } from "postgres";
 import type { Role } from "./orgs.ts";
 import { db } from "../../db/client.ts";
-import { sortKey } from "../../db/pagination.ts";
+import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { toUser, type User, type UserRow } from "../auth/users.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 
@@ -22,8 +22,7 @@ export async function listMembers(
   const rows = await sql<(MemberRow & { sort_us: number })[]>`
     SELECT u.id, u.email, u.name, u.created_at, m.role, ${sortKey(sql, "m.created_at")}
     FROM org_members m JOIN users u ON u.id = m.user_id
-    WHERE m.org_id = ${orgId}
-      ${page.after ? sql`AND (m.created_at, m.user_id) > (timestamptz 'epoch' + ${page.after.us} * interval '1 microsecond', ${page.after.id}::uuid)` : sql``}
+    WHERE m.org_id = ${orgId} ${afterCursor(sql, page.after, "m", "user_id")}
     ORDER BY m.created_at, m.user_id
     LIMIT ${page.limit + 1}`;
   const built = buildPage(rows, page.limit, scope);
