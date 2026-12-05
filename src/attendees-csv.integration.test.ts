@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { registeredUser } from "./test/auth.ts";
+import { jsonRequest, registeredUser } from "./test/auth.ts";
 import { eventAction } from "./test/events.ts";
 import { api } from "./test/http.ts";
 import { createOrder, oneLine, onSale, orderBody, remainingOf } from "./test/orders.ts";
@@ -87,6 +87,17 @@ describe("attendee CSV import", () => {
     expect(items.map((t) => t.holder_name).toSorted()).toEqual(["Five, Esq.", "One"]);
   });
 
+  it("accepts a UTF-8 BOM and header columns in any order and case", async () => {
+    const sale = await onSale({ name: "General", quantity: 5 });
+    const csv = "\uFEFFTicket_Type,Name,EMAIL,notes\r\nGeneral,Zoë,z@x.com,hi\r\n";
+
+    const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
+
+    expect(importBody.parse(response.body)).toEqual({ imported: 1, errors: [] });
+    const [ticket] = await attendees(sale.orgId, sale.eventId, sale.owner.token);
+    expect(ticket).toMatchObject({ holder_email: "z@x.com", holder_name: "Zoë" });
+  });
+
   it("matches ticket type names of this event, one claim per type", async () => {
     const sale = await onSale({ name: "General", quantity: 5 }, { name: "VIP", quantity: 5 });
     const csv = "email,name,ticket_type\na@x.com,A,VIP\nb@x.com,B,General\nc@x.com,C,VIP\n";
@@ -101,7 +112,8 @@ describe("attendee CSV import", () => {
 
   it("rejects the whole import with 409 sold_out when valid rows exceed remaining", async () => {
     const sale = await onSale({ name: "General", quantity: 2 });
-    const csv = "email,name,ticket_type\na@x.com,A,General\nbad,B,General\nc@x.com,C,General\nd@x.com,D,General\n";
+    const csv =
+      "email,name,ticket_type\na@x.com,A,General\nbad,B,General\nc@x.com,C,General\nd@x.com,D,General\n";
 
     const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
 
@@ -216,5 +228,79 @@ describe("attendee CSV import", () => {
     expect(byOutsider.status).toBe(404);
     expect(unknownEvent.status).toBe(404);
     expect(crossTenant.status).toBe(404);
+  });
+});
+
+const exportCsv = (orgId: string, eventId: string, token: string) =>
+  api(`/api/orgs/${orgId}/events/${eventId}/attendees.csv`, authed(token));
+
+describe("attendee CSV export", () => {
+  it("lists every ticket in every status with the spec's columns", async () => {
+    const sale = await onSale({ name: "General", price_cents: 0, quantity: 10 });
+    const order = await createOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId, 2));
+    const [scanned, other] = orderBody.parse(order.body).tickets;
+    if (!scanned || !other) throw new Error("expected two tickets");
+    const scan = await api(
+      `/api/orgs/${sale.orgId}/events/${sale.eventId}/check-in`,
+      jsonRequest("POST", { code: scanned.code }, sale.owner.token),
+    );
+    const { ticket } = z
+      .object({ ticket: z.object({ checked_in_at: z.string() }) })
+      .parse(scan.body);
+    await importCsv(
+      sale.orgId,
+      sale.eventId,
+      sale.owner.token,
+      'email,name,ticket_type\ncomp@x.com,"Lovelace, Ada",General\n',
+    );
+
+    const response = await exportCsv(sale.orgId, sale.eventId, sale.owner.token);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(/^text\/csv/);
+    const lines = response.text.split("\r\n");
+    expect(lines[0]).toBe("ticket_id,email,name,ticket_type,status,checked_in_at");
+    expect(lines.at(-1)).toBe("");
+    // Oldest first; one order's Tickets share a `created_at`, so they're ordered by id.
+    expect(lines.slice(1, 3).toSorted()).toEqual(
+      [
+        `${scanned.id},${sale.buyer.email},Buyer,General,checked_in,${ticket.checked_in_at}`,
+        `${other.id},${sale.buyer.email},Buyer,General,valid,`,
+      ].toSorted(),
+    );
+    expect(lines[3]).toMatch(/^[0-9a-f-]{36},comp@x\.com,"Lovelace, Ada",General,valid,$/);
+    expect(lines).toHaveLength(5);
+  });
+
+  it("neutralizes cells that a spreadsheet would read as formulas", async () => {
+    const sale = await onSale({ name: "General", quantity: 10 });
+    const names = ['"=HYPERLINK(""http://x"")"', "+1", "-2", "@SUM(A1)", "Plain"];
+    const csv = `email,name,ticket_type\n${names.map((n, i) => `p${i}@x.com,${n},General`).join("\n")}\n`;
+    const imported = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
+    expect(importBody.parse(imported.body).imported).toBe(5);
+
+    const response = await exportCsv(sale.orgId, sale.eventId, sale.owner.token);
+
+    const nameCells = response.text
+      .split("\r\n")
+      .slice(1, -1)
+      .map((line) => line.split(",")[2]);
+    expect(nameCells.toSorted()).toEqual(
+      ['"\'=HYPERLINK(""http://x"")"', "'+1", "'-2", "'@SUM(A1)", "Plain"].toSorted(),
+    );
+  });
+
+  it("gives staff the file and non-members and unknown events 404", async () => {
+    const sale = await onSale({ name: "General" });
+    const staff = await registeredUser("Staff");
+    await addMember(sale.orgId, sale.owner.token, { email: staff.email, role: "staff" });
+
+    expect((await exportCsv(sale.orgId, sale.eventId, staff.token)).status).toBe(200);
+    expect((await exportCsv(sale.orgId, sale.eventId, sale.buyer.token)).status).toBe(404);
+    expect((await exportCsv(sale.orgId, randomUUID(), sale.owner.token)).status).toBe(404);
+    const unauthenticated = await api(
+      `/api/orgs/${sale.orgId}/events/${sale.eventId}/attendees.csv`,
+    );
+    expect(unauthenticated.status).toBe(401);
   });
 });

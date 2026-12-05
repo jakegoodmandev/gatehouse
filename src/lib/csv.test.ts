@@ -41,13 +41,13 @@ describe("csvCell", () => {
   });
 
   it("prefixes a leading carriage return and quotes the cell", () => {
-    expect(csvCell("\r=1")).toBe("\"'\r=1\"");
+    expect(csvCell("\r=1")).toBe('"\'\r=1"');
   });
 
   it("quotes values with commas, quotes or line breaks and leaves others alone", () => {
     expect(csvCell("Lovelace, Ada")).toBe('"Lovelace, Ada"');
     expect(csvCell('say "hi"')).toBe('"say ""hi"""');
-    expect(csvCell("=1,2")).toBe("\"'=1,2\"");
+    expect(csvCell("=1,2")).toBe('"\'=1,2"');
     expect(csvCell("Ada a-b@x.com")).toBe("Ada a-b@x.com");
   });
 });
