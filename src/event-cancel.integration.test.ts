@@ -1,7 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { registeredUser } from "./test/auth.ts";
+import { psql } from "./test/db.ts";
 import { eventAction } from "./test/events.ts";
-import { getOrder, orderBody } from "./test/orders.ts";
+import {
+  cancelOrder,
+  createdOrderId,
+  createOrder,
+  getOrder,
+  GOOD_CARD,
+  oneLine,
+  onSale,
+  orderBody,
+  payOrder,
+} from "./test/orders.ts";
+import { canDeliver, startReceiver } from "./test/receiver.ts";
 import { idsOf, ledger, ledgerBody, paidOrder, paidSale, refund } from "./test/refunds.ts";
+import { holdRowLock } from "./test/row-lock.ts";
+import { myOrders, waitingUsers } from "./test/waitlist.ts";
+import { createWebhook } from "./test/webhooks.ts";
 
 async function orderWithTickets(orderId: string, token: string) {
   const response = await getOrder(orderId, token);
@@ -12,6 +28,16 @@ async function orderWithTickets(orderId: string, token: string) {
 async function ledgerOf(orgId: string, token: string) {
   return ledgerBody.parse((await ledger(orgId, token, "?limit=100")).body);
 }
+
+/** `sold/held` of a ticket type, straight from the database. */
+const inventoryOf = (ticketTypeId: string) =>
+  psql(`SELECT sold || '/' || held FROM ticket_types WHERE id = '${ticketTypeId}'`);
+
+const waitlistLength = (ticketTypeId: string) =>
+  psql(`SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = '${ticketTypeId}'`);
+
+const cancel = (sale: { orgId: string; eventId: string; owner: { token: string } }) =>
+  eventAction(sale.orgId, sale.eventId, "cancel", sale.owner.token);
 
 describe("cancelling an event with paid orders", () => {
   it("voids every ticket and refunds each paid order once, so the ledger nets to zero", async () => {
@@ -25,7 +51,7 @@ describe("cancelling an event with paid orders", () => {
     });
     expect(partial.status).toBe(201);
 
-    const response = await eventAction(sale.orgId, sale.eventId, "cancel", sale.owner.token);
+    const response = await cancel(sale);
 
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ event: { id: sale.eventId, status: "cancelled" } });
@@ -45,5 +71,261 @@ describe("cancelling an event with paid orders", () => {
     );
     expect(refunds).toHaveLength(3);
     expect(summary).toEqual({ gross_cents: 7500, refunded_cents: 7500, net_cents: 0 });
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+
+  it("refunds a free order with a zero refund entry", async () => {
+    const sale = await paidSale({ price_cents: 0 }, 2);
+
+    expect((await cancel(sale)).status).toBe(200);
+
+    const { order, tickets } = await orderWithTickets(sale.order.id, sale.buyer.token);
+    expect(order.status).toBe("refunded");
+    expect(tickets.every((t) => t.status === "void")).toBe(true);
+    const { items, summary } = await ledgerOf(sale.orgId, sale.owner.token);
+    expect(items.filter((e) => e.type === "refund").map((e) => e.amount_cents)).toEqual([0]);
+    expect(summary).toEqual({ gross_cents: 0, refunded_cents: 0, net_cents: 0 });
+  });
+
+  it("voids and refunds checked-in tickets and voids comps without a ledger entry, after the start", async () => {
+    const sale = await paidSale({ price_cents: 1200 }, 2);
+    const [checkedIn] = idsOf(sale.tickets);
+    // Check-in and CSV import aren't built yet; set up their rows directly.
+    await psql(`UPDATE tickets SET status = 'checked_in' WHERE id = '${checkedIn}'`);
+    await psql(`
+      WITH comp AS (
+        INSERT INTO tickets (order_id, event_id, ticket_type_id, holder_email, holder_name,
+          code, price_cents)
+        VALUES (NULL, '${sale.eventId}', '${sale.ticketTypeId}', 'comp@example.com', 'Comp',
+          'comp-${sale.eventId}', 0)
+        RETURNING ticket_type_id)
+      UPDATE ticket_types SET sold = sold + 1 WHERE id IN (SELECT ticket_type_id FROM comp)`);
+    await psql(
+      `UPDATE events SET starts_at = now() - interval '1 hour' WHERE id = '${sale.eventId}'`,
+    );
+
+    expect((await cancel(sale)).status).toBe(200);
+
+    const { order, tickets } = await orderWithTickets(sale.order.id, sale.buyer.token);
+    expect(order.status).toBe("refunded");
+    expect(tickets.every((t) => t.status === "void")).toBe(true);
+    expect(await psql(`SELECT status FROM tickets WHERE code = 'comp-${sale.eventId}'`)).toBe(
+      "void",
+    );
+    const { items, summary } = await ledgerOf(sale.orgId, sale.owner.token);
+    expect(items.filter((e) => e.type === "refund").map((e) => e.amount_cents)).toEqual([2400]);
+    expect(summary).toEqual({ gross_cents: 2400, refunded_cents: 2400, net_cents: 0 });
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+});
+
+describe("cancelling an event with pending orders and a waitlist", () => {
+  it("cancels pending orders, releases their holds and promotes nobody", async () => {
+    const sale = await onSale({ price_cents: 900, quantity: 2 });
+    const paid = await paidOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId));
+    const holder = await registeredUser("Holder");
+    const pendingId = await createdOrderId(sale.eventId, holder.token, oneLine(sale.ticketTypeId));
+    const waiting = await waitingUsers(sale.eventId, sale.ticketTypeId, 2);
+
+    expect((await cancel(sale)).status).toBe(200);
+
+    expect((await orderWithTickets(pendingId, holder.token)).order.status).toBe("cancelled");
+    expect((await orderWithTickets(paid.order.id, sale.buyer.token)).order.status).toBe("refunded");
+    expect(await waitlistLength(sale.ticketTypeId)).toBe("0");
+    for (const user of waiting) expect(await myOrders(user.token)).toEqual([]);
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+    const paying = await payOrder(pendingId, holder.token, { card_number: GOOD_CARD });
+    expect(paying.status).toBe(409);
+  });
+
+  it("cancels a draft with nothing to undo, and a second cancel is 409", async () => {
+    const sale = await onSale();
+    expect((await cancel(sale)).status).toBe(200);
+
+    const again = await cancel(sale);
+
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ error: { code: "event_cancelled" } });
+    expect((await ledgerOf(sale.orgId, sale.owner.token)).items).toEqual([]);
+  });
+});
+
+const receivers: ReturnType<typeof startReceiver>[] = [];
+afterEach(async () => {
+  await Promise.all(receivers.splice(0).map((r) => r.stop()));
+});
+
+describe.runIf(canDeliver)("event cancellation webhooks", () => {
+  it("fires order.refunded per refunded order and event.cancelled once, without ticket codes", async () => {
+    const sale = await paidSale({ price_cents: 700 }, 2);
+    const second = await paidOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId));
+    const receiver = startReceiver();
+    receivers.push(receiver);
+    const hook = await createWebhook(sale.orgId, sale.owner.token, {
+      url: receiver.url(),
+      events: ["order.refunded", "event.cancelled"],
+    });
+    expect(hook.status).toBe(201);
+
+    const cancelled = await cancel(sale);
+
+    const received = await receiver.waitFor(3);
+    const byType = (type: string) => received.filter((r) => r.body.type === type);
+    expect(byType("event.cancelled").map((r) => r.body.data)).toEqual([cancelled.body]);
+    const refunds = byType("order.refunded").map((r) => r.body.data);
+    expect(refunds).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          order: expect.objectContaining({ id: sale.order.id, status: "refunded" }),
+          refund: expect.objectContaining({ amount_cents: 1400 }),
+        }),
+        expect.objectContaining({
+          order: expect.objectContaining({ id: second.order.id, status: "refunded" }),
+          refund: expect.objectContaining({ amount_cents: 700 }),
+        }),
+      ]),
+    );
+    for (const ticket of [...sale.tickets, ...second.tickets]) {
+      for (const r of received) expect(r.text).not.toContain(ticket.code);
+    }
+    await Bun.sleep(1000);
+    expect(receiver.received).toHaveLength(3);
+  });
+});
+
+describe("cancelling an event while a payment or refund waits on the same rows", () => {
+  // The cancel goes first and waits on the ticket type; then the other request starts. If it
+  // could lock the order before the event, it would wait on the ticket type too while
+  // holding the order the cancel needs next: a deadlock once the type is free.
+  async function cancelAhead(
+    sale: Awaited<ReturnType<typeof onSale>>,
+    other: () => Promise<{ status: number }>,
+  ) {
+    const lock = await holdRowLock("ticket_types", sale.ticketTypeId, 1.5);
+    const cancelling = cancel(sale);
+    await Bun.sleep(400);
+    const racing = other();
+    const [cancelled, raced] = await Promise.all([cancelling, racing]);
+    await lock.released;
+    return { cancelled, raced };
+  }
+
+  it("refuses a payment that arrives during the cancel", async () => {
+    const sale = await onSale({ price_cents: 1000, quantity: 5 });
+    const orderId = await createdOrderId(
+      sale.eventId,
+      sale.buyer.token,
+      oneLine(sale.ticketTypeId),
+    );
+
+    const { cancelled, raced } = await cancelAhead(sale, () =>
+      payOrder(orderId, sale.buyer.token, { card_number: GOOD_CARD }),
+    );
+
+    expect(cancelled.status).toBe(200);
+    expect(raced.status).toBe(409);
+    expect((await orderWithTickets(orderId, sale.buyer.token)).order.status).toBe("cancelled");
+    expect((await ledgerOf(sale.orgId, sale.owner.token)).summary.gross_cents).toBe(0);
+  });
+
+  it("refuses a refund that arrives during the cancel, and the cancel refunds everything", async () => {
+    const sale = await paidSale({ price_cents: 1000 }, 2);
+
+    const { cancelled, raced } = await cancelAhead(sale, () =>
+      refund(sale.orgId, sale.order.id, sale.owner.token, { ticket_ids: [sale.tickets[0]?.id] }),
+    );
+
+    expect(cancelled.status).toBe(200);
+    expect(raced.status).toBe(409);
+    const { items, summary } = await ledgerOf(sale.orgId, sale.owner.token);
+    expect(items.filter((e) => e.type === "refund").map((e) => e.amount_cents)).toEqual([2000]);
+    expect(summary).toEqual({ gross_cents: 2000, refunded_cents: 2000, net_cents: 0 });
+  });
+});
+
+describe("cancelling an event under concurrency", () => {
+  it("refunds every payment that races it, so no order stays paid or pending", async () => {
+    const sale = await onSale({ price_cents: 1000, quantity: 50 });
+    const buyers = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => registeredUser(`Buyer ${i}`)),
+    );
+    const orders = await Promise.all(
+      buyers.map(async (buyer) => ({
+        buyer,
+        id: await createdOrderId(sale.eventId, buyer.token, oneLine(sale.ticketTypeId, 2)),
+      })),
+    );
+
+    const [cancelled, ...actions] = await Promise.all([
+      cancel(sale),
+      ...orders.map(({ buyer, id }, i) =>
+        i % 3 === 0
+          ? cancelOrder(id, buyer.token)
+          : payOrder(id, buyer.token, { card_number: GOOD_CARD }),
+      ),
+    ]);
+
+    expect(cancelled?.status).toBe(200);
+    expect(actions.map((a) => a.status).every((s) => s === 200 || s === 409)).toBe(true);
+    for (const { buyer, id } of orders) {
+      const { order, tickets } = await orderWithTickets(id, buyer.token);
+      expect(["refunded", "cancelled"]).toContain(order.status);
+      expect(tickets.every((t) => t.status === "void")).toBe(true);
+    }
+    const { summary } = await ledgerOf(sale.orgId, sale.owner.token);
+    expect(summary.refunded_cents).toBe(summary.gross_cents);
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+
+  it("keeps the ledger balanced when refunds and promotions race it", async () => {
+    const sale = await onSale({ price_cents: 500, quantity: 6 });
+    const paid = await paidOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId, 6));
+    const waiting = await waitingUsers(sale.eventId, sale.ticketTypeId, 6);
+
+    const [cancelled, ...refunds] = await Promise.all([
+      cancel(sale),
+      ...paid.tickets.map((ticket) =>
+        refund(sale.orgId, paid.order.id, sale.owner.token, { ticket_ids: [ticket.id] }),
+      ),
+    ]);
+
+    expect(cancelled?.status).toBe(200);
+    expect(refunds.map((r) => r.status).every((s) => s === 201 || s === 409)).toBe(true);
+    const { order, tickets } = await orderWithTickets(paid.order.id, sale.buyer.token);
+    expect(order.status).toBe("refunded");
+    expect(tickets.every((t) => t.status === "void")).toBe(true);
+    const { items, summary } = await ledgerOf(sale.orgId, sale.owner.token);
+    expect(summary).toEqual({ gross_cents: 3000, refunded_cents: 3000, net_cents: 0 });
+    expect(items.filter((e) => e.type === "refund").map((e) => e.amount_cents)).not.toContain(0);
+    for (const user of waiting) {
+      for (const promoted of await myOrders(user.token)) {
+        expect(promoted.status).toBe("cancelled");
+      }
+    }
+    expect(await waitlistLength(sale.ticketTypeId)).toBe("0");
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+
+  it("lets orders created during the cancel either fail or end cancelled", async () => {
+    const sale = await onSale({ price_cents: 300, quantity: 50 });
+    const buyers = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => registeredUser(`Late ${i}`)),
+    );
+
+    const [cancelled, ...created] = await Promise.all([
+      cancel(sale),
+      ...buyers.map((buyer) => createOrder(sale.eventId, buyer.token, oneLine(sale.ticketTypeId))),
+    ]);
+
+    expect(cancelled?.status).toBe(200);
+    for (const [i, response] of created.entries()) {
+      if (response.status === 404) continue;
+      expect(response.status).toBe(201);
+      const { order } = orderBody.parse(response.body);
+      const buyer = buyers[i];
+      if (!buyer) throw new Error("missing buyer");
+      expect((await orderWithTickets(order.id, buyer.token)).order.status).toBe("cancelled");
+    }
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
   });
 });
