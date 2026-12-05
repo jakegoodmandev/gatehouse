@@ -49,3 +49,5 @@ END
 $$;
 
 CREATE INDEX IF NOT EXISTS events_team_idx ON events (team_id);
+-- Team-scoped event lookups and the (org_id, team_id) foreign key check.
+CREATE INDEX IF NOT EXISTS events_org_team_idx ON events (org_id, team_id);

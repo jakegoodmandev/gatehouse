@@ -15,6 +15,26 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 -- The buyer's order list pages.
+-- The event's org, copied on insert so the org's order list pages off one index instead of
+-- joining every order to its event. Events never change org.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS org_id uuid REFERENCES orgs (id) ON DELETE CASCADE;
+
+CREATE OR REPLACE FUNCTION orders_set_org_id() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  SELECT org_id INTO NEW.org_id FROM events WHERE id = NEW.event_id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER orders_set_org_id
+  BEFORE INSERT ON orders
+  FOR EACH ROW EXECUTE FUNCTION orders_set_org_id();
+
+UPDATE orders o SET org_id = e.org_id FROM events e WHERE o.org_id IS NULL AND e.id = o.event_id;
+ALTER TABLE orders ALTER COLUMN org_id SET NOT NULL;
+
+CREATE INDEX IF NOT EXISTS orders_org_page_idx ON orders (org_id, created_at, id);
 CREATE INDEX IF NOT EXISTS orders_user_page_idx ON orders (user_id, created_at, id);
 -- The org's order list pages, by event.
 CREATE INDEX IF NOT EXISTS orders_event_page_idx ON orders (event_id, created_at, id);

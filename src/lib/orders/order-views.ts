@@ -91,7 +91,7 @@ export async function listOrgOrders(
   const rows = await sql<(OrderRow & { sort_us: number })[]>`
     SELECT ${sql(ORDER_COLUMNS.map((column) => `o.${column}`))}, ${sortKey(sql, "o.created_at")}
     FROM orders o JOIN events e ON e.id = o.event_id
-    WHERE e.org_id = ${orgId} ${coveredEventsCondition(sql, scope, "e")}
+    WHERE o.org_id = ${orgId} ${coveredEventsCondition(sql, scope, "e")}
       ${afterCursor(sql, page.after, "o")}
     ORDER BY o.created_at, o.id
     LIMIT ${page.limit + 1}`;
