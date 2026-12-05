@@ -30,11 +30,12 @@ REDACTIONS = [
     (re.compile(r"(?i)(x-gatehouse-signature[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9=,._-]{16,}"), r"\1[signature]"),
     (re.compile(r'"(accountUuid|organizationUuid)":"[^"]+"'), r'"\1":"[redacted]"'),
 ]
-# Personal terms (account names, providers) come from the environment, never the repo:
-# TRANSCRIPT_REDACT="regex1|regex2" (case-insensitive). Parts mentioning TRANSCRIPT_DROP terms are left out.
+# Extra terms come from the environment, never the repo:
+# TRANSCRIPT_REDACT="regex1|regex2" (case-insensitive). Parts matching the TRANSCRIPT_DROP regex
+# (case-insensitive) are replaced with a placeholder.
 if os.environ.get("TRANSCRIPT_REDACT"):
     REDACTIONS.append((re.compile("(?i)" + os.environ["TRANSCRIPT_REDACT"]), "[personal]"))
-DROP_MARKERS = tuple(t for t in os.environ.get("TRANSCRIPT_DROP", "userEmail").split("|") if t)
+DROP = re.compile("(?i)" + os.environ.get("TRANSCRIPT_DROP", "userEmail"))
 
 
 def redact(s: str) -> str:
@@ -195,7 +196,7 @@ def render_opencode(path: str):
 def main():
     kind, src, dst, title = sys.argv[1:5]
     parts, _ = render_claude(src) if kind == "claude" else render_opencode(src)
-    kept = [p for p in parts if not any(k in p for k in DROP_MARKERS)]
+    kept = [p if not DROP.search(p) else "> _[Part omitted for privacy.]_\n" for p in parts]
     body = f"# {title}\n\n" + "\n".join(kept)
     body = redact(body)
     with open(dst, "w", encoding="utf-8") as f:
