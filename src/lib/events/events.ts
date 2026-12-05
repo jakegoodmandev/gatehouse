@@ -1,7 +1,9 @@
+import type { OrderStatus } from "../orders/orders.ts";
 import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { coverUrl } from "../covers/covers.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
+import { type RefundedTicket, writeRefund } from "../refunds/refund-order.ts";
 import { toUtc } from "./local-time.ts";
 import {
   coveredEventsCondition,
@@ -298,12 +300,31 @@ export async function publishEvent(
 export type CancelEventResult =
   { ok: true; event: Event } | { ok: false; code: "not_found" | "event_cancelled" };
 
+type CancelledTicket = RefundedTicket & { order_id: string | null };
+
 /**
- * Cancels a draft or published Event the actor Covers, permanently. A second cancel is
- * `event_cancelled`.
- * The conditional update makes concurrent cancels race safely: exactly one wins.
- * TODO(#14): the cascade (void tickets, refunds, cancel pending orders, clear the waitlist,
- * `event.cancelled`) joins this transaction once orders, tickets and webhooks exist.
+ * Cancels a draft, published or started Event the actor Covers, permanently, with its
+ * cascade, in one transaction. A second cancel is `event_cancelled`.
+ *
+ * Locks, in this order (every other path takes the same order, so none can deadlock):
+ *
+ * 1. The actor's scope (`lockEventScope`), then the event row FOR NO KEY UPDATE. Payments,
+ *    refunds, order cancels, order creation, Waitlist joins and ticket type writes hold the
+ *    event FOR SHARE for their whole transaction, so they finish before the cascade starts
+ *    or see the event cancelled. NO KEY UPDATE rather than UPDATE so the foreign key checks
+ *    of a Promotion's inserts (KEY SHARE) don't wait on it while holding ticket types.
+ * 2. Every ticket type of the event in id order. The paths that don't take the event lock
+ *    (the expiry sweep and its Promotions, Waitlist leaves) start with ticket types, so
+ *    once they're held no order or Waitlist entry of the event can appear or change.
+ * 3. The event's orders, then tickets, in id order, read only now, so orders that
+ *    Promotions created while step 2 waited are included.
+ *
+ * Then: the Waitlist is emptied and the event marked cancelled, so nobody is promoted.
+ * Overdue holds expire as usual and other pending orders become `cancelled`, releasing
+ * their Holds. Each `paid` or `partially_refunded` order is refunded for every ticket it
+ * has left, checked-in ones included (`writeRefund`: one `refund` ledger entry, 0 for a
+ * free order, and one `order.refunded`). Complimentary Tickets become void with no ledger
+ * entry. Last, `event.cancelled` is queued.
  */
 export async function cancelEvent(
   orgId: string,
@@ -312,16 +333,87 @@ export async function cancelEvent(
 ): Promise<CancelEventResult> {
   return db().begin(async (tx): Promise<CancelEventResult> => {
     const scope = await lockEventScope(tx, orgId, actorId);
+    const [current] = await tx<{ status: EventStatus }[]>`
+      SELECT status FROM events
+      WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}
+      FOR NO KEY UPDATE`;
+    if (!current) return { ok: false, code: "not_found" };
+    if (current.status === "cancelled") return { ok: false, code: "event_cancelled" };
+
+    const ticketTypes = await tx<{ id: string }[]>`
+      SELECT id FROM ticket_types WHERE event_id = ${eventId} ORDER BY id FOR UPDATE`;
+    await tx`
+      DELETE FROM waitlist_entries
+      WHERE ticket_type_id = ANY(${ticketTypes.map((t) => t.id)}::uuid[])`;
     const [row] = await tx<EventRow[]>`
       UPDATE events SET status = 'cancelled', updated_at = now()
-      WHERE id = ${eventId} AND org_id = ${orgId} AND status <> 'cancelled'
-        ${coveredEventsCondition(tx, scope)}
+      WHERE id = ${eventId}
       RETURNING ${tx(EVENT_COLUMNS)}`;
-    if (row) return { ok: true, event: toEvent(row) };
-    const [exists] = await tx`
-      SELECT 1 FROM events
-      WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}`;
-    return { ok: false, code: exists ? "event_cancelled" : "not_found" };
+    if (!row) throw new Error("locked event disappeared");
+
+    // Promotes nobody now that the event is cancelled.
+    await tx`SELECT expire_overdue_orders(${eventId})`;
+    const orders = await tx<{ id: string; status: OrderStatus }[]>`
+      SELECT id, status FROM orders
+      WHERE event_id = ${eventId} AND status IN ('pending', 'paid', 'partially_refunded')
+      ORDER BY id FOR UPDATE`;
+    const tickets = await tx<CancelledTicket[]>`
+      SELECT id, order_id, ticket_type_id, price_cents FROM tickets
+      WHERE event_id = ${eventId} AND status <> 'void'
+      ORDER BY id FOR UPDATE`;
+
+    const pendingIds = orders.filter((o) => o.status === "pending").map((o) => o.id);
+    if (pendingIds.length > 0) {
+      await tx`
+        UPDATE orders SET status = 'cancelled', updated_at = now()
+        WHERE id = ANY(${pendingIds}::uuid[])`;
+      const held = await tx<{ ticket_type_id: string; units: number }[]>`
+        SELECT ticket_type_id, sum(quantity)::integer AS units FROM order_items
+        WHERE order_id = ANY(${pendingIds}::uuid[])
+        GROUP BY ticket_type_id ORDER BY ticket_type_id`;
+      for (const { ticket_type_id, units } of held) {
+        const released = await tx`
+          UPDATE ticket_types SET held = held - ${units}, updated_at = now()
+          WHERE id = ${ticket_type_id} AND held >= ${units}
+          RETURNING id`;
+        if (released.length !== 1) throw new Error("held units missing for a pending order");
+      }
+    }
+
+    const byOrder = Map.groupBy(tickets, (t) => t.order_id);
+    for (const order of orders) {
+      if (order.status === "pending") continue;
+      const refunded = byOrder.get(order.id) ?? [];
+      await writeRefund(
+        tx,
+        order.id,
+        refunded,
+        refunded.map((t) => t.id),
+      );
+    }
+
+    const comps = byOrder.get(null) ?? [];
+    if (comps.length > 0) {
+      await tx`
+        UPDATE tickets SET status = 'void', updated_at = now()
+        WHERE id = ANY(${comps.map((t) => t.id)}::uuid[])`;
+      const units = new Map<string, number>();
+      for (const t of comps) units.set(t.ticket_type_id, (units.get(t.ticket_type_id) ?? 0) + 1);
+      for (const [ticketTypeId, count] of [...units].toSorted(([a], [b]) => (a < b ? -1 : 1))) {
+        const updated = await tx`
+          UPDATE ticket_types SET sold = sold - ${count}, updated_at = now()
+          WHERE id = ${ticketTypeId} AND sold >= ${count}
+          RETURNING id`;
+        if (updated.length !== 1) throw new Error("sold units missing for voided tickets");
+      }
+    }
+
+    const event = toEvent(row);
+    // In this transaction, after every refund's, so Deliveries exist exactly when the
+    // cancellation does (ADR 0002).
+    await tx`SELECT enqueue_webhook_deliveries(${orgId}, ${eventId}, 'event.cancelled',
+      ${tx.json({ event })})`;
+    return { ok: true, event };
   });
 }
 

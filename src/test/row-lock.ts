@@ -4,9 +4,14 @@
  * held; `released` settles when the session commits.
  */
 export async function holdOrderRowLock(orderId: string, seconds: number) {
-  if (!/^[0-9a-f-]{36}$/.test(orderId)) throw new Error("expected an order uuid");
+  return holdRowLock("orders", orderId, seconds);
+}
+
+/** `holdOrderRowLock` for any row of `table` by id. */
+export async function holdRowLock(table: "orders" | "ticket_types", id: string, seconds: number) {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("expected a uuid");
   const sql =
-    `BEGIN;\nSELECT 'locked' FROM orders WHERE id = '${orderId}' FOR UPDATE;\n` +
+    `BEGIN;\nSELECT 'locked' FROM ${table} WHERE id = '${id}' FOR UPDATE;\n` +
     `SELECT pg_sleep(${seconds});\nCOMMIT;\n`;
   const psql = Bun.spawn(
     ["docker", "compose", "exec", "-T", "db", "psql", "-U", "gatehouse", "-d", "gatehouse", "-At"],

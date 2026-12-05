@@ -9,7 +9,9 @@ export type CancelOrderResult =
 /**
  * The buyer cancels a pending Order in one transaction, releasing its Hold (a Release):
  *
- * 1. Locks the order row, so concurrent cancels and payments of one order run one at a time.
+ * 1. Locks the order's event for share, so an Event cancellation waits for this cancel (or
+ *    it for the Event cancellation), then the order row, so concurrent cancels and payments
+ *    of one order run one at a time.
  * 2. Then, in a separate statement, the conditional transition `pending → cancelled`
  *    (`WHERE status = 'pending' AND expires_at > clock_timestamp()`) is the guard. Postgres
  *    may evaluate a statement's predicate before waiting for a row lock, so the deadline is
@@ -23,9 +25,13 @@ export type CancelOrderResult =
  */
 export async function cancelOrder(orderId: string, buyerId: string): Promise<CancelOrderResult> {
   return db().begin(async (tx): Promise<CancelOrderResult> => {
-    const [locked] = await tx`
-      SELECT 1 FROM orders WHERE id = ${orderId} AND user_id = ${buyerId} FOR UPDATE`;
-    if (!locked) return { ok: false, code: "not_found" };
+    // The event before the order, in a statement of its own: see `cancelEvent`.
+    const [event] = await tx`
+      SELECT e.id FROM orders o JOIN events e ON e.id = o.event_id
+      WHERE o.id = ${orderId} AND o.user_id = ${buyerId}
+      FOR SHARE OF e`;
+    if (!event) return { ok: false, code: "not_found" };
+    await tx`SELECT 1 FROM orders WHERE id = ${orderId} FOR UPDATE`;
 
     const [orderRow] = await tx<OrderRow[]>`
       UPDATE orders SET status = 'cancelled', updated_at = now()
