@@ -18,6 +18,8 @@ export function db(): Sql {
     password: readFileSync(env.DATABASE_PASSWORD_FILE, "utf8").trim(),
     max: 20,
     onnotice: () => {},
+    // Read by plpgsql that creates orders (Promotion: db/schema/functions/waitlist.sql).
+    connection: { "gatehouse.order_hold_seconds": String(env.ORDER_HOLD_SECONDS) },
     types: {
       // bigint (e.g. COUNT, or SUM of an integer cents column) as a JS number. SUM of a
       // bigint column is numeric: cast it with ::bigint. Never silently lose precision.

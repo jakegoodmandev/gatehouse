@@ -90,7 +90,8 @@ const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  * 4. The tickets become void, their units leave `sold` (ticket types in id order, after
  *    the order, as in payment), the order becomes `refunded` once no ticket is left, else
  *    `partially_refunded`, one `refund` ledger entry is written for the locked-in prices
- *    (0 included) and `order.refunded` is queued.
+ *    (0 included) and `order.refunded` is queued. Then each of those ticket types
+ *    promotes from its Waitlist.
  * 5. The response is stored under the key in the same transaction; failures return before
  *    anything is written, so they never use up a key.
  */
@@ -143,12 +144,13 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
 
     const units = new Map<string, number>();
     for (const t of tickets) units.set(t.ticket_type_id, (units.get(t.ticket_type_id) ?? 0) + 1);
-    for (const [ticketTypeId, count] of [...units].toSorted(([a], [b]) => byId(a, b))) {
-      const released = await tx`
+    const released = [...units].toSorted(([a], [b]) => byId(a, b));
+    for (const [ticketTypeId, count] of released) {
+      const updated = await tx`
         UPDATE ticket_types SET sold = sold - ${count}, updated_at = now()
         WHERE id = ${ticketTypeId} AND sold >= ${count}
         RETURNING id`;
-      if (released.length !== 1) throw new Error("sold units missing for refunded tickets");
+      if (updated.length !== 1) throw new Error("sold units missing for refunded tickets");
     }
 
     const [orderRow] = await tx<(OrderRow & { org_id: string })[]>`
@@ -184,6 +186,10 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
     // In this transaction, so the Delivery exists exactly when the refund does (ADR 0002).
     await tx`SELECT enqueue_webhook_deliveries(${orderRow.org_id}, ${orderRow.event_id},
       'order.refunded', ${tx.json(body)})`;
+    // The released units go to each type's Waitlist before public sale (a Release).
+    for (const [ticketTypeId] of released) {
+      await tx`SELECT promote_from_waitlist(${ticketTypeId})`;
+    }
     const json = JSON.stringify(body);
     await tx`
       INSERT INTO idempotency_keys (user_id, endpoint, key, request_hash, status_code, response)

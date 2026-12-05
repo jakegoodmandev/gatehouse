@@ -8,10 +8,15 @@
 -- left to that transaction (paying an overdue order fails anyway, and the next call
 -- expires it). Waiting instead could deadlock with a payment, which locks the order
 -- before its ticket types.
+--
+-- Each ticket type that got units back then promotes from its Waitlist (a Release), in id
+-- order and in this transaction, so expired units reach the line before public sale.
 CREATE OR REPLACE FUNCTION expire_overdue_orders(p_event_id uuid) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
   expired_count integer;
+  released_ids uuid[];
+  released_id uuid;
 BEGIN
   PERFORM 1 FROM ticket_types WHERE event_id = p_event_id ORDER BY id FOR UPDATE;
 
@@ -32,7 +37,12 @@ BEGIN
     FROM released r WHERE t.id = r.ticket_type_id
     RETURNING t.id
   )
-  SELECT count(*) INTO expired_count FROM expired;
+  SELECT (SELECT count(*) FROM expired), (SELECT array_agg(id ORDER BY id) FROM counted)
+  INTO expired_count, released_ids;
+
+  FOREACH released_id IN ARRAY coalesce(released_ids, '{}') LOOP
+    PERFORM promote_from_waitlist(released_id);
+  END LOOP;
 
   RETURN expired_count;
 END;

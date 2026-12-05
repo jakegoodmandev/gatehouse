@@ -14,6 +14,7 @@ import { orgRoutes } from "./routes/orgs.ts";
 import { publicEventRoutes } from "./routes/public-events.ts";
 import { refundRoutes } from "./routes/refunds.ts";
 import { ticketTypeRoutes } from "./routes/ticket-types.ts";
+import { waitlistRoutes } from "./routes/waitlist.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
 
 type DriverError = Error & { code?: unknown };
@@ -75,6 +76,7 @@ export function createApp(): Hono {
   app.route("/api", refundRoutes);
   app.route("/api", publicEventRoutes);
   app.route("/api", orderRoutes);
+  app.route("/api", waitlistRoutes);
   app.route("/api", webhookRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));
