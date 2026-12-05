@@ -9,6 +9,7 @@ import { authRoutes } from "./routes/auth.ts";
 import { orgEventRoutes } from "./routes/events.ts";
 import { healthRoutes } from "./routes/health.ts";
 import { orgRoutes } from "./routes/orgs.ts";
+import { teamRoutes } from "./routes/teams.ts";
 
 type DriverError = Error & { code?: unknown };
 
@@ -64,6 +65,7 @@ export function createApp(): Hono {
   app.use("/api/orgs/:orgId/*", requireMember);
   app.route("/api", orgRoutes);
   app.route("/api", orgEventRoutes);
+  app.route("/api", teamRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));
 
