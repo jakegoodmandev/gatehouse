@@ -205,13 +205,14 @@ export async function updateTeam(
       SELECT id, name, parent_team_id, created_at FROM teams
       WHERE id = ${teamId} AND org_id = ${orgId}`;
     if (!current) return { ok: false, code: "not_found" };
-    if (role !== "owner") return { ok: false, code: "forbidden" };
     let parentTeamId = current.parent_team_id;
     let parentAncestors: string[] = [];
     if (input.parentTeamId !== undefined && input.parentTeamId !== null) {
       parentAncestors = await ancestorsOrSelf(tx, orgId, input.parentTeamId);
       if (parentAncestors.length === 0) return { ok: false, code: "parent_not_found" };
     }
+    // An unknown parent is 404 before any 403.
+    if (role !== "owner") return { ok: false, code: "forbidden" };
     if (input.name === null) return { ok: false, code: "validation_error" };
     if (input.parentTeamId !== undefined) {
       parentTeamId = input.parentTeamId;

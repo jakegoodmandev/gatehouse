@@ -207,3 +207,21 @@ describe("403 before 400 for unjudgeable bodies", () => {
     expect((await addTeamMember(orgId, team, member.token, {})).status).toBe(400);
   });
 });
+
+describe("unknown parents are 404 before any 403", () => {
+  it("gives Staff 404 for an unknown or other-org parent on create and PATCH", async () => {
+    const { owner, orgId, member } = await orgWithMember("staff");
+    const team = await createdTeamId(orgId, owner.token);
+    const other = await orgWithOwner();
+    const foreign = await createdTeamId(other.orgId, other.owner.token);
+    for (const parent of [foreign, "00000000-0000-4000-8000-000000000000", "nope"]) {
+      const body = { name: "X", parent_team_id: parent };
+      expect((await createTeam(orgId, member.token, body)).status).toBe(404);
+      expect((await updateTeam(orgId, team, member.token, body)).status).toBe(404);
+    }
+    expect((await updateTeam(orgId, team, member.token, { parent_team_id: null })).status).toBe(
+      403,
+    );
+    expect((await updateTeam(orgId, team, member.token, "not json")).status).toBe(403);
+  });
+});

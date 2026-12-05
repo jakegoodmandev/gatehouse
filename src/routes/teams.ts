@@ -109,12 +109,20 @@ export async function orgTeamId(orgId: string, rawTeamId: string): Promise<strin
 
 teamRoutes.patch("/orgs/:orgId/teams/:teamId", async (c) => {
   const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
-  assertOwner(c);
-  const body = await readJson(c.req.raw, looseBody);
-  if (body.name === undefined && body.parent_team_id === undefined) {
-    throw new ApiError("validation_error", "Send name, parent_team_id or both.");
+  // The body is read before the Owner check, since an unknown parent is 404 before any
+  // 403. A body too broken to judge is 403 for anyone but an Owner.
+  let body: z.output<typeof looseBody>;
+  let parent: string | null | undefined;
+  try {
+    body = await readJson(c.req.raw, looseBody);
+    parent = body.parent_team_id === undefined ? undefined : parentField(body.parent_team_id);
+    if (body.name === undefined && parent === undefined) {
+      throw new ApiError("validation_error", "Send name, parent_team_id or both.");
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "validation_error") assertOwner(c);
+    throw error;
   }
-  const parent = body.parent_team_id === undefined ? undefined : parentField(body.parent_team_id);
   const result = await updateTeam(c.var.orgId, c.var.user.id, teamId, {
     name: body.name === undefined ? undefined : nameField(body.name),
     parentTeamId: parent,
