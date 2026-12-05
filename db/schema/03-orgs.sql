@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS org_members (
   PRIMARY KEY (org_id, user_id)
 );
 
+-- Who last changed this Member's role, and when (app clock). Lets an Owner demoted by a
+-- concurrent request get 409 last_owner instead of 403 (see src/routes/orgs.ts).
+ALTER TABLE org_members ADD COLUMN IF NOT EXISTS role_changed_by uuid;
+ALTER TABLE org_members ADD COLUMN IF NOT EXISTS role_changed_at timestamptz;
+
 -- Member list pages, and the caller's org list.
 CREATE INDEX IF NOT EXISTS org_members_org_page_idx ON org_members (org_id, created_at, user_id);
 CREATE INDEX IF NOT EXISTS org_members_user_idx ON org_members (user_id);
