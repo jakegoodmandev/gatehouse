@@ -7,13 +7,16 @@ import {
   createdOrderId,
   createOrder,
   getOrder,
+  GOOD_CARD,
   oneLine,
   onSale,
   orderBody,
   pair,
+  payOrder,
   remainingOf,
 } from "./test/orders.ts";
 import { authed } from "./test/orgs.ts";
+import { holdOrderRowLock } from "./test/row-lock.ts";
 
 // Needs a stack started with a short hold, e.g.
 // `ORDER_HOLD_SECONDS=2 bun run start` and the same variable for the test run.
@@ -99,4 +102,28 @@ describe.runIf(holdSeconds <= 5)("cancelling after expires_at", () => {
     // Whichever way each order went, all 40 units are back exactly once.
     expect(await remainingOf(eventId, ticketTypeId)).toBe(40);
   });
+});
+
+describe.runIf(holdSeconds <= 5)("claims queued on the order row lock across expires_at", () => {
+  // The order row is locked, unchanged, by another session until after the deadline, so the
+  // sweeper skips it and the claim is still waiting when the order turns overdue.
+  const claims = {
+    pay: (orderId: string, token: string) => payOrder(orderId, token, { card_number: GOOD_CARD }),
+    cancel: cancelOrder,
+  };
+
+  for (const [name, claim] of Object.entries(claims)) {
+    it(`${name} is 409 invalid_order_state once the lock is granted`, async () => {
+      const { eventId, ticketTypeId, buyer } = await onSale({ quantity: 2 });
+      const orderId = await createdOrderId(eventId, buyer.token, oneLine(ticketTypeId, 2));
+      const lock = await holdOrderRowLock(orderId, holdSeconds + 1.5);
+
+      const response = await claim(orderId, buyer.token);
+      await lock.released;
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ error: { code: "invalid_order_state" } });
+      expect(await remainingOf(eventId, ticketTypeId)).toBe(2);
+    });
+  }
 });

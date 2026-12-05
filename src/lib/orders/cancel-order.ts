@@ -9,28 +9,27 @@ export type CancelOrderResult =
 /**
  * The buyer cancels a pending Order in one transaction, releasing its Hold (a Release):
  *
- * 1. The conditional transition `pending → cancelled` (`WHERE status = 'pending' AND
- *    expires_at > clock_timestamp()`) locks the order row and is the guard. The clock is
- *    read after any wait for the row lock, not at transaction start, so a cancel queued
- *    behind a payment can't land after the deadline: a paid, cancelled or
- *    expired order, or one past `expires_at` that still shows pending, is 409
- *    `invalid_order_state`. Concurrent cancels and payments of one order wait on the row
- *    lock; only the first wins.
- * 2. Each item's units leave `held`, with ticket types locked in id order after the order,
+ * 1. Locks the order row, so concurrent cancels and payments of one order run one at a time.
+ * 2. Then, in a separate statement, the conditional transition `pending → cancelled`
+ *    (`WHERE status = 'pending' AND expires_at > clock_timestamp()`) is the guard. Postgres
+ *    may evaluate a statement's predicate before waiting for a row lock, so the deadline is
+ *    only read once the lock is held: a cancel queued behind another session can't land
+ *    after the deadline. A paid, cancelled or expired order, or one past `expires_at` that
+ *    still shows pending, is 409 `invalid_order_state`.
+ * 3. Each item's units leave `held`, with ticket types locked in id order after the order,
  *    the same lock order as payment (see `expire_overdue_orders`).
  */
 export async function cancelOrder(orderId: string, buyerId: string): Promise<CancelOrderResult> {
   return db().begin(async (tx): Promise<CancelOrderResult> => {
+    const [locked] = await tx`
+      SELECT 1 FROM orders WHERE id = ${orderId} AND user_id = ${buyerId} FOR UPDATE`;
+    if (!locked) return { ok: false, code: "not_found" };
+
     const [orderRow] = await tx<OrderRow[]>`
       UPDATE orders SET status = 'cancelled', updated_at = now()
-      WHERE id = ${orderId} AND user_id = ${buyerId}
-        AND status = 'pending' AND expires_at > clock_timestamp()
+      WHERE id = ${orderId} AND status = 'pending' AND expires_at > clock_timestamp()
       RETURNING ${tx(ORDER_COLUMNS)}`;
-    if (!orderRow) {
-      const [exists] =
-        await tx`SELECT 1 FROM orders WHERE id = ${orderId} AND user_id = ${buyerId}`;
-      return { ok: false, code: exists ? "invalid_order_state" : "not_found" };
-    }
+    if (!orderRow) return { ok: false, code: "invalid_order_state" };
 
     const items = await tx<OrderItem[]>`
       SELECT ticket_type_id, quantity, unit_price_cents FROM order_items
