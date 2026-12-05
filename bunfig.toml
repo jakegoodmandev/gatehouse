@@ -1,0 +1,42 @@
+[fmt]
+printWidth = 100
+ignorePatterns = ["node_modules/**", "**/*.md", ".claude/**"]
+
+[fmt.sortImports]
+newlinesBetween = false
+groups = [
+  "type-import",
+  ["value-builtin", "value-external"],
+  "type-internal",
+  "value-internal",
+  ["type-parent", "type-sibling", "type-index"],
+  ["value-parent", "value-sibling", "value-index"],
+  "unknown",
+]
+
+[fmt.sortPackageJson]
+sortScripts = true
+
+[lint]
+typeAware = true
+typeCheck = true
+ignorePatterns = ["node_modules/**", "**/*.md", ".claude/**"]
+
+[lint.categories]
+correctness = "error"
+suspicious = "warn"
+
+[lint.rules]
+"no-console" = "off"
+
+# Routes are HTTP adapters: database access lives in src/lib.
+[[lint.overrides]]
+files = ["src/routes/**"]
+
+[lint.overrides.rules]
+"no-restricted-imports" = [
+  "error",
+  { patterns = [
+    { group = ["**/db", "**/db/**", "postgres", "postgres/**"], message = "Routes are HTTP adapters. Move database access into src/lib." },
+  ] },
+]

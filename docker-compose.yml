@@ -1,0 +1,64 @@
+# `docker compose up` starts everything. No container_name pins, so several stacks can
+# run side by side under their own COMPOSE_PROJECT_NAME and GATEHOUSE_PORT.
+services:
+  # Generates a random database password on first boot and keeps it in a volume, so no
+  # credential is ever written in the repo. `down -v` discards it with the data.
+  secrets:
+    image: postgres:17-alpine
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        if [ ! -s /secrets/db-password ]; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /secrets/db-password
+        fi
+        chown 70:70 /secrets/db-password
+        cp /secrets/db-password /secrets/app-db-password
+        chown 1000:1000 /secrets/app-db-password
+    volumes:
+      - secrets:/secrets
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: gatehouse
+      POSTGRES_USER: gatehouse
+      POSTGRES_PASSWORD_FILE: /secrets/db-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - secrets:/secrets:ro
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gatehouse -d gatehouse"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
+  api:
+    build: .
+    ports:
+      - "${GATEHOUSE_PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DATABASE_HOST: db
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: gatehouse
+      DATABASE_USER: gatehouse
+      DATABASE_PASSWORD_FILE: /secrets/app-db-password
+      ORDER_HOLD_SECONDS: "${ORDER_HOLD_SECONDS:-600}"
+      WEBHOOK_RETRY_BASE_SECONDS: "${WEBHOOK_RETRY_BASE_SECONDS:-2}"
+      WEBHOOK_ALLOWED_HOSTS: "${WEBHOOK_ALLOWED_HOSTS:-}"
+    volumes:
+      - secrets:/secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  secrets:

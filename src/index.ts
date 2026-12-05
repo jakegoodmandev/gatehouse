@@ -1,0 +1,22 @@
+import { join } from "node:path";
+import { createApp } from "./app.ts";
+import { config } from "./config.ts";
+import { db } from "./db/client.ts";
+import { applySchema, waitForDatabase } from "./db/migrate.ts";
+
+const env = config();
+const sql = db();
+await waitForDatabase(sql);
+await applySchema(sql, join(import.meta.dir, "..", "db", "schema"));
+
+const app = createApp();
+const server = Bun.serve({ port: env.PORT, fetch: app.fetch });
+console.log(JSON.stringify({ level: "info", msg: "listening", port: server.port }));
+
+async function shutdown(): Promise<void> {
+  await server.stop();
+  await sql.end({ timeout: 5 });
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown());
+process.on("SIGINT", () => void shutdown());
