@@ -112,7 +112,7 @@ describe("POST /orders/{id}/cancel", () => {
           payOrder(orderId, buyer.token, { card_number: GOOD_CARD }),
           cancelOrder(orderId, buyer.token),
         ]);
-        expect([pay.status, cancel.status].toSorted()).toEqual([200, 409]);
+        expect([pay.status, cancel.status].toSorted((a, b) => a - b)).toEqual([200, 409]);
         return pay.status === 200 ? "paid" : "cancelled";
       }),
     );
