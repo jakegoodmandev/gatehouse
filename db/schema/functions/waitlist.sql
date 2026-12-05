@@ -24,7 +24,9 @@ $$;
 CREATE OR REPLACE FUNCTION promote_from_waitlist(p_ticket_type_id uuid) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
-  hold_seconds integer := current_setting('gatehouse.order_hold_seconds')::integer;
+  -- 600 is config.ts's default, for connections that aren't the app's (psql, say).
+  hold_seconds integer :=
+    coalesce(nullif(current_setting('gatehouse.order_hold_seconds', true), ''), '600')::integer;
   tt record;
   entry record;
   free boolean;

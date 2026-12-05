@@ -48,8 +48,10 @@ export async function joinWaitlist(
         INSERT INTO waitlist_entries (ticket_type_id, user_id)
         VALUES (${ticketTypeId}, ${userId})
         RETURNING seq)
-      SELECT (SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = ${ticketTypeId})::integer
-        + 1 AS position
+      SELECT (
+        SELECT count(*) FROM waitlist_entries
+        WHERE ticket_type_id = ${ticketTypeId} AND seq < inserted.seq
+      )::integer + 1 AS position
       FROM inserted`;
     if (!entry) throw new Error("waitlist insert returned no row");
     return { ok: true, position: entry.position };
