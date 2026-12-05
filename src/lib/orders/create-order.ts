@@ -3,16 +3,14 @@ import { createHash } from "node:crypto";
 import { config } from "../../config.ts";
 import { db, type Sql } from "../../db/client.ts";
 import {
+  insertTickets,
   newTicketCode,
   ORDER_COLUMNS,
   type OrderItem,
   type OrderResponse,
   type OrderRow,
   type Ticket,
-  TICKET_COLUMNS,
-  type TicketRow,
   toOrder,
-  toTicket,
 } from "./orders.ts";
 
 /** The idempotency keyspace of this endpoint (keys are scoped per user and endpoint). */
@@ -214,9 +212,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
           price_cents: item.unit_price_cents,
         })),
       );
-      const inserted = await tx<TicketRow[]>`
-        INSERT INTO tickets ${tx(ticketRows)} RETURNING ${tx(TICKET_COLUMNS)}`;
-      tickets = inserted.map(toTicket);
+      tickets = await insertTickets(tx, ticketRows);
     }
 
     const body: OrderResponse = { order: toOrder(orderRow, items), tickets };

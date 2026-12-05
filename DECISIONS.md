@@ -46,6 +46,8 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **`card_number` must be exactly one of the two spec cards.** Anything else, including spaces, a number instead of a string, `null` or a missing field, is 400 `invalid_card`. A body that isn't a JSON object is 400 `validation_error`.
 - **Paying locks the order row first, then its ticket types in id order**, moving each item's units from `held` to `sold`. Concurrent payments of one order wait on the row lock; all but the first get 409.
 - **Ledger entries are append-only in the database.** A trigger rejects every `UPDATE` and `DELETE` on `ledger_entries`, and they reference orders without `ON DELETE CASCADE`.
+- **Order views show an overdue pending order as `expired` at once**, before the sweeper or the next claim marks it in the database. That matches pay and cancel, which already treat it as expired.
+- **Tickets are inserted in batches of 5,000** in the order's transaction, so the largest order the limits allow (100 lines × 1000 units) stays under Postgres's 65,535-parameter limit.
 - **`/me/tickets` lists tickets in every status** (`valid`, `checked_in`, `void`) for every org, matched on the caller's lowercase email. `/me/orders` lists the caller's orders in every status. Org order lists include pending and expired orders too.
 
 ## Tickets

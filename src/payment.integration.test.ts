@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
+import { api } from "./test/http.ts";
 import {
   createdOrderId,
   DECLINED_CARD,
@@ -13,7 +14,7 @@ import {
   payOrder,
   remainingOf,
 } from "./test/orders.ts";
-import { addMember } from "./test/orgs.ts";
+import { addMember, authed } from "./test/orgs.ts";
 
 describe("POST /orders/{orderId}/pay", () => {
   it("pays a pending order and issues one ticket per unit at the locked-in price", async () => {
@@ -173,6 +174,19 @@ describe("POST /orders/{orderId}/pay", () => {
     );
   });
 
+  it("pays an order of 10,000 units at once", async () => {
+    const types = Array.from({ length: 10 }, () => ({ quantity: 1000, max_per_order: 1000 }));
+    const sale = await onSale(...types);
+    const orderId = await createdOrderId(sale.eventId, sale.buyer.token, {
+      items: sale.ticketTypeIds.map((id) => ({ ticket_type_id: id, quantity: 1000 })),
+    });
+
+    const response = await payOrder(orderId, sale.buyer.token, { card_number: GOOD_CARD });
+
+    expect(response.status).toBe(200);
+    expect(orderBody.parse(response.body).tickets).toHaveLength(10_000);
+  });
+
   it("a buyer who is also a member pays their own order", async () => {
     const sale = await onSale();
     const orderId = await createdOrderId(
@@ -203,5 +217,22 @@ describe.runIf(holdSeconds <= 5)("paying after expires_at", () => {
     const response = await payOrder(orderId, sale.buyer.token, { card_number: GOOD_CARD });
     expect(response.status).toBe(409);
     expect(response.body).toMatchObject({ error: { code: "invalid_order_state" } });
+  });
+
+  it("shows an overdue order as expired in every view", async () => {
+    const sale = await onSale();
+    const orderId = await createdOrderId(
+      sale.eventId,
+      sale.buyer.token,
+      oneLine(sale.ticketTypeId),
+    );
+    await Bun.sleep((holdSeconds + 0.5) * 1000);
+
+    const view = await getOrder(orderId, sale.buyer.token);
+    expect(orderBody.parse(view.body).order.status).toBe("expired");
+    const mine = await api("/api/me/orders", authed(sale.buyer.token));
+    expect(mine.body).toMatchObject({ items: [{ id: orderId, status: "expired" }] });
+    const org = await api(`/api/orgs/${sale.orgId}/orders`, authed(sale.owner.token));
+    expect(org.body).toMatchObject({ items: [{ id: orderId, status: "expired" }] });
   });
 });

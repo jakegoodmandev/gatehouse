@@ -1,15 +1,13 @@
 import { db } from "../../db/client.ts";
 import { cardLast4 } from "./mock-card.ts";
 import {
+  insertTickets,
   newTicketCode,
   ORDER_COLUMNS,
   type OrderItem,
   type OrderResponse,
   type OrderRow,
-  TICKET_COLUMNS,
-  type TicketRow,
   toOrder,
-  toTicket,
 } from "./orders.ts";
 
 export type PayOrderInput = {
@@ -86,12 +84,11 @@ export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
         price_cents: item.unit_price_cents,
       })),
     );
-    const tickets = await tx<TicketRow[]>`
-      INSERT INTO tickets ${tx(ticketRows)} RETURNING ${tx(TICKET_COLUMNS)}`;
+    const tickets = await insertTickets(tx, ticketRows);
     await tx`
       INSERT INTO ledger_entries (org_id, order_id, type, amount_cents)
       VALUES (${orderRow.org_id}, ${orderRow.id}, 'payment', ${orderRow.total_cents})`;
 
-    return { ok: true, body: { order: toOrder(orderRow, items), tickets: tickets.map(toTicket) } };
+    return { ok: true, body: { order: toOrder(orderRow, items), tickets } };
   });
 }
