@@ -62,7 +62,16 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Refunds lock the order row, then its tickets in id order, then their ticket types in id order**, the same order as payment. Concurrent refunds of one order run one at a time, so a ticket is refunded once.
 - **`order.refunded` carries the refund response, `{refund, order}`.** It has no ticket codes.
 - **Ledger entry objects are `{id, org_id, order_id, type, amount_cents, created_at}`.** The page and `summary` come from one SQL statement, so they read the same snapshot.
-- **Refunds don't promote from the waitlist yet.** Released units go straight back on sale until the waitlist ticket (#13) hooks into the release.
+
+## Waitlist
+
+- **Check order for joining:** 401 → 404 (bad id, event not published, or ticket type not the event's) → 409 `sales_closed` (event started) → 409 `already_on_waitlist` → 409 `not_sold_out`. Someone already in line gets `already_on_waitlist` even if units have since come free (which only happens after the event starts, when it is `sales_closed` first anyway).
+- **Leave and `/waitlist/me` give 404 for anyone not in line**, whatever the event's state, including a bad id or a ticket type of another event. Leaving and rejoining puts you at the back.
+- **Line order is a sequence taken under the ticket type's row lock**, not `created_at`. Joins, leaves and Promotion all lock the ticket type row, so concurrent joiners get distinct positions in commit order and the line never changes under a Promotion.
+- **Promotion fills `remaining` from the line, rather than counting released units.** Each Release (cancel, expiry, refund, raising `quantity`) calls one plpgsql function, `promote_from_waitlist`, in its own transaction after releasing; it hands each free unit to the next person. So one unit promotes one person, and units go on public sale only once the line is empty.
+- **A promoted order is an ordinary order** for one Ticket at the ticket type's current price, created at promotion and held for `ORDER_HOLD_SECONDS` from then. A free one is `paid` with its Ticket issued to the person's account email and name, and writes no ledger entry, like any free order.
+- **`waitlist.promoted` carries `{order}`**, the promoted order as the API returns it. A free promotion also fires `order.paid` with the same `{order}`.
+- **`/waitlist/me` releases overdue holds first**, as ticket type reads do, so a position never counts someone whose Promotion is owed by an expired hold.
 
 ## Tickets
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
 import {
   createdEventId,
@@ -18,6 +18,7 @@ import {
   remainingOf,
 } from "./test/orders.ts";
 import { orgWithOwner } from "./test/orgs.ts";
+import { canDeliver, startReceiver } from "./test/receiver.ts";
 import { idsOf, paidOrder, refund } from "./test/refunds.ts";
 import {
   joinWaitlist,
@@ -29,6 +30,9 @@ import {
   waitingUsers,
   waitlistPosition,
 } from "./test/waitlist.ts";
+import { createWebhook } from "./test/webhooks.ts";
+
+const holdSeconds = Number(process.env.ORDER_HOLD_SECONDS ?? 600);
 
 /** A sale of `quantity` units, all held by one pending order of the buyer. */
 async function soldOut(ticketType: object = {}, quantity = 1) {
@@ -203,7 +207,6 @@ describe("promotion", () => {
     });
     // Held for ORDER_HOLD_SECONDS from the promotion.
     const holdMs = Date.parse(promoted?.expires_at ?? "") - before;
-    const holdSeconds = Number(process.env.ORDER_HOLD_SECONDS ?? 600);
     expect(holdMs).toBeGreaterThan((holdSeconds - 5) * 1000);
     expect(holdMs).toBeLessThan((holdSeconds + 5) * 1000);
     expect(await positionOf(eventId, ticketTypeId, first.token)).toBeNull();
@@ -412,5 +415,110 @@ describe("promotion", () => {
     const counts = await Promise.all(waiting.map(async (u) => (await myOrders(u.token)).length));
     expect(counts).toEqual([...Array<number>(quantity).fill(1), 0, 0, 0, 0]);
     expect(await remainingOf(eventId, ticketTypeId)).toBe(0);
+  });
+});
+
+const receivers: ReturnType<typeof startReceiver>[] = [];
+afterEach(async () => {
+  await Promise.all(receivers.splice(0).map((r) => r.stop()));
+});
+
+/** A receiver subscribed to `events` on the org's webhooks. */
+async function subscribed(orgId: string, token: string, events: string[]) {
+  const receiver = startReceiver();
+  receivers.push(receiver);
+  const response = await createWebhook(orgId, token, { url: receiver.url(), events });
+  if (response.status !== 201) throw new Error(`create webhook failed: ${response.status}`);
+  return receiver;
+}
+
+describe.runIf(canDeliver)("promotion webhooks", () => {
+  it("fires waitlist.promoted with the promoted order", async () => {
+    const { owner, orgId, eventId, ticketTypeId, buyer, heldOrderId } = await soldOut({
+      price_cents: 1500,
+    });
+    const receiver = await subscribed(orgId, owner.token, ["waitlist.promoted", "order.paid"]);
+    const [first] = await waitingUsers(eventId, ticketTypeId, 1);
+    if (!first) throw new Error("expected a user");
+
+    expect((await cancelOrder(heldOrderId, buyer.token)).status).toBe(200);
+
+    const [received] = await receiver.waitFor(1);
+    const [order] = await myOrders(first.token);
+    expect(received?.body).toMatchObject({ type: "waitlist.promoted", data: { order } });
+    expect(received?.body.data).toEqual({ order });
+    await Bun.sleep(500);
+    expect(receiver.received).toHaveLength(1);
+  });
+
+  it("fires waitlist.promoted and order.paid for a free promotion, without ticket codes", async () => {
+    const { owner, orgId, eventId, ticketTypeId, buyer } = await onSale({
+      price_cents: 0,
+      quantity: 1,
+    });
+    const paid = await paidOrder(eventId, buyer.token, oneLine(ticketTypeId));
+    const receiver = await subscribed(orgId, owner.token, ["waitlist.promoted", "order.paid"]);
+    const [first] = await waitingUsers(eventId, ticketTypeId, 1);
+    if (!first) throw new Error("expected a user");
+
+    const refunded = await refund(orgId, paid.order.id, owner.token, {
+      ticket_ids: idsOf(paid.tickets),
+    });
+    expect(refunded.status).toBe(201);
+
+    const received = await receiver.waitFor(2);
+    const [order] = await myOrders(first.token);
+    expect(order?.status).toBe("paid");
+    expect(received.map((r) => r.body.type).toSorted()).toEqual([
+      "order.paid",
+      "waitlist.promoted",
+    ]);
+    for (const r of received) expect(r.body.data).toEqual({ order });
+    const [ticket] = await myTickets(first.token);
+    for (const r of received) expect(r.text).not.toContain(ticket?.code);
+  });
+});
+
+/** The caller's orders once they have any, polling for up to three holds. */
+async function ordersOnceThere(token: string) {
+  const deadline = Date.now() + holdSeconds * 3000;
+  for (;;) {
+    const orders = await myOrders(token);
+    if (orders.length > 0 || Date.now() > deadline) return orders;
+    await Bun.sleep(100);
+  }
+}
+
+// Needs a stack started with a short hold, e.g.
+// `ORDER_HOLD_SECONDS=2 bun run start` and the same variable for the test run.
+describe.runIf(holdSeconds <= 5)("promotion on expiry", () => {
+  it("promotes when a hold expires, and again when the promoted order expires", async () => {
+    const { eventId, ticketTypeId } = await soldOut();
+    const [first, second] = await waitingUsers(eventId, ticketTypeId, 2);
+    if (!first || !second) throw new Error("expected two users");
+
+    // The sweeper expires the hold without anyone reading the event.
+    const [promoted] = await ordersOnceThere(first.token);
+    expect(promoted?.status).toBe("pending");
+    expect(await positionOf(eventId, ticketTypeId, second.token)).toBe(1);
+
+    const [next] = await ordersOnceThere(second.token);
+    expect(next?.status).toBe("pending");
+    expect(await myOrders(first.token)).toMatchObject([{ status: "expired" }]);
+    expect(await positionOf(eventId, ticketTypeId, second.token)).toBeNull();
+  });
+
+  it("promotes before a waitlist join reads remaining", async () => {
+    const { eventId, ticketTypeId } = await soldOut();
+    const [first] = await waitingUsers(eventId, ticketTypeId, 1);
+    if (!first) throw new Error("expected a user");
+    await Bun.sleep(holdSeconds * 1000 + 100);
+
+    // Whether the sweeper or this join expires the hold, the unit goes to the line.
+    const late = await registeredUser("Late");
+    const joined = await joinWaitlist(eventId, ticketTypeId, late.token);
+    expect(joined.status).toBe(201);
+    expect(joined.body).toEqual({ position: 1 });
+    expect(await myOrders(first.token)).toMatchObject([{ status: "pending" }]);
   });
 });
