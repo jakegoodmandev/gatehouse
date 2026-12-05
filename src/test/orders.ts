@@ -126,3 +126,10 @@ export async function createdOrderId(eventId: string, token: string, body: unkno
 /** GET /orders/{orderId}. */
 export const getOrder = (orderId: string, token: string | null) =>
   api(`/api/orders/${orderId}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
+
+/** POST /orders/{orderId}/cancel. */
+export const cancelOrder = (orderId: string, token: string | null) =>
+  api(`/api/orders/${orderId}/cancel`, {
+    method: "POST",
+    ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+  });
