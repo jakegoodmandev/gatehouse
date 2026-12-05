@@ -1,5 +1,4 @@
-import type { Context } from "hono";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import type { MemberEnv } from "../lib/http/require-member.ts";
 import { readJson } from "../lib/http/body.ts";
@@ -31,6 +30,7 @@ export const webhookRoutes = new Hono<MemberEnv>();
 function webhookViewer(c: Context<MemberEnv>): WebhookViewer {
   if (c.var.role === "owner") return { owner: true };
   const { led } = c.var.eventScope;
+  // A non-owner's led Subtrees include each team they lead, so non-empty means a Lead.
   if (led !== "all" && led.length > 0) return { owner: false, leadId: c.var.user.id };
   throw new ApiError("forbidden", "Only owners and team leads can manage webhooks.");
 }

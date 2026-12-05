@@ -119,7 +119,7 @@ describe("Lead Webhooks", () => {
     }
   });
 
-  it("validates a Lead's body after the Lead check (403 before 400)", async () => {
+  it("gives a Lead 400 for an invalid body", async () => {
     const { orgId, lead } = await orgWithLead();
     const response = await createWebhook(orgId, lead.token, { url: "not a url" });
     expect(response.status).toBe(400);
