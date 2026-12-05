@@ -53,6 +53,15 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Failures older than the window and expired tokens are purged every minute.**
 - **Unknown emails still run a full argon2 verification** against a throwaway hash, so response time doesn't reveal which emails are registered.
 
+## Orgs and members
+
+- **`org` objects are `{id, name, slug, created_at}`.** Org names follow the user name rule: trimmed, 1 to 200 characters.
+- **Slugs are not normalized.** `Acme` or a slug with spaces is a 400, not silently lowercased.
+- **`GET /orgs` items are flat**: the org's fields plus the caller's `role` (`{id, name, slug, created_at, role}`), ordered by the org's creation time. Members are listed in the order they joined.
+- **A target who isn't a Member is checked before the Owner check.** `PATCH`/`DELETE /members/{userId}` for a non-member gives 404 even to Staff, following 404 → 403. Staff can already see the member list, so this reveals nothing.
+- **Last-owner checks lock the org row** (`FOR NO KEY UPDATE`) and count Owners under it. The caller's Owner role is checked again under the lock, after the last-owner check: when two Owners demote or remove each other at once, the loser gets 409 `last_owner`, and with three or more Owners a caller demoted a moment earlier gets 403.
+- **Owners may demote or remove themselves** while another Owner remains. Staff can't leave on their own: removing a member is Owner-only.
+
 ## Events
 
 - **Local times are the source of truth.** Changing only `timezone` re-reads the stored local times in the new zone, recomputes UTC and checks DST again, so it can return `invalid_local_time`.

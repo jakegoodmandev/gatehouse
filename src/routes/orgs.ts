@@ -9,6 +9,7 @@ import {
   changeMemberRole,
   isMember,
   listMembers,
+  type MemberChangeFailure,
   removeMember,
 } from "../lib/orgs/members.ts";
 import { createOrg, getOrg, listOrgsForUser } from "../lib/orgs/orgs.ts";
@@ -78,21 +79,26 @@ orgRoutes.patch("/orgs/:orgId/members/:userId", async (c) => {
   const userId = await targetMemberId(c, c.var.orgId);
   assertOwner(c);
   const body = await readJson(c.req.raw, changeRoleBody);
-  const result = await changeMemberRole(c.var.orgId, userId, body.role);
-  if (!result.ok) throw lastOwnerOrNotFound(result.code);
+  const result = await changeMemberRole(c.var.orgId, c.var.user.id, userId, body.role);
+  if (!result.ok) throw memberChangeError(result.code);
   return c.json(result.member);
 });
 
 orgRoutes.delete("/orgs/:orgId/members/:userId", async (c) => {
   const userId = await targetMemberId(c, c.var.orgId);
   assertOwner(c);
-  const result = await removeMember(c.var.orgId, userId);
-  if (!result.ok) throw lastOwnerOrNotFound(result.code);
+  const result = await removeMember(c.var.orgId, c.var.user.id, userId);
+  if (!result.ok) throw memberChangeError(result.code);
   return c.body(null, 204);
 });
 
-function lastOwnerOrNotFound(code: "not_found" | "last_owner"): ApiError {
-  return code === "last_owner"
-    ? new ApiError("last_owner", "An organization must keep at least one owner.")
-    : new ApiError("not_found", "Member not found.");
+function memberChangeError(code: MemberChangeFailure): ApiError {
+  switch (code) {
+    case "last_owner":
+      return new ApiError("last_owner", "An organization must keep at least one owner.");
+    case "forbidden":
+      return new ApiError("forbidden", "Only owners can do this.");
+    case "not_found":
+      return new ApiError("not_found", "Member not found.");
+  }
 }

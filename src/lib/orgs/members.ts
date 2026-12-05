@@ -61,18 +61,16 @@ export async function addMember(
 
 /**
  * Locks the Organization so changes that could drop its last Owner run one at a time,
- * then returns the target's current role (null if they aren't a Member). FOR NO KEY UPDATE
- * doesn't block rows elsewhere that reference the org.
+ * then returns the target's and the actor's current roles (null if not a Member).
+ * FOR NO KEY UPDATE doesn't block rows elsewhere that reference the org.
  */
-async function lockOrgAndFindRole(
-  tx: TransactionSql,
-  orgId: string,
-  userId: string,
-): Promise<Role | null> {
+async function lockOrgRoles(tx: TransactionSql, orgId: string, targetId: string, actorId: string) {
   await tx`SELECT 1 FROM orgs WHERE id = ${orgId} FOR NO KEY UPDATE`;
-  const [row] = await tx<{ role: Role }[]>`
-    SELECT role FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId}`;
-  return row?.role ?? null;
+  const rows = await tx<{ user_id: string; role: Role }[]>`
+    SELECT user_id, role FROM org_members
+    WHERE org_id = ${orgId} AND user_id IN (${targetId}, ${actorId})`;
+  const roleOf = (id: string) => rows.find((row) => row.user_id === id)?.role ?? null;
+  return { target: roleOf(targetId), actor: roleOf(actorId) };
 }
 
 async function isLastOwner(tx: TransactionSql, orgId: string): Promise<boolean> {
@@ -81,21 +79,30 @@ async function isLastOwner(tx: TransactionSql, orgId: string): Promise<boolean> 
   return (row?.owners ?? 0) <= 1;
 }
 
-export type ChangeRoleResult =
-  { ok: true; member: Member } | { ok: false; code: "not_found" | "last_owner" };
+/**
+ * Codes for a change that could drop an Owner. The actor's Owner role was checked before
+ * the lock; it is checked again under it, after `last_owner`, so when two Owners demote each
+ * other at once the loser gets 409 `last_owner` (as the spec says) rather than 403.
+ */
+export type MemberChangeFailure = "not_found" | "last_owner" | "forbidden";
 
-/** Changes a Member's role. Demoting the last Owner fails with `last_owner`. */
+export type ChangeRoleResult =
+  { ok: true; member: Member } | { ok: false; code: MemberChangeFailure };
+
+/** Changes a Member's role on behalf of an Owner. Demoting the last Owner fails with `last_owner`. */
 export async function changeMemberRole(
   orgId: string,
+  actorId: string,
   userId: string,
   role: Role,
 ): Promise<ChangeRoleResult> {
   return db().begin(async (tx): Promise<ChangeRoleResult> => {
-    const current = await lockOrgAndFindRole(tx, orgId, userId);
-    if (!current) return { ok: false, code: "not_found" };
-    if (current === "owner" && role !== "owner" && (await isLastOwner(tx, orgId))) {
+    const current = await lockOrgRoles(tx, orgId, userId, actorId);
+    if (!current.target) return { ok: false, code: "not_found" };
+    if (current.target === "owner" && role !== "owner" && (await isLastOwner(tx, orgId))) {
       return { ok: false, code: "last_owner" };
     }
+    if (current.actor !== "owner") return { ok: false, code: "forbidden" };
     const [row] = await tx<MemberRow[]>`
       WITH updated AS (
         UPDATE org_members SET role = ${role}
@@ -109,16 +116,21 @@ export async function changeMemberRole(
   });
 }
 
-export type RemoveMemberResult = { ok: true } | { ok: false; code: "not_found" | "last_owner" };
+export type RemoveMemberResult = { ok: true } | { ok: false; code: MemberChangeFailure };
 
-/** Removes a Member. Removing the last Owner fails with `last_owner`. */
-export async function removeMember(orgId: string, userId: string): Promise<RemoveMemberResult> {
+/** Removes a Member on behalf of an Owner. Removing the last Owner fails with `last_owner`. */
+export async function removeMember(
+  orgId: string,
+  actorId: string,
+  userId: string,
+): Promise<RemoveMemberResult> {
   return db().begin(async (tx): Promise<RemoveMemberResult> => {
-    const current = await lockOrgAndFindRole(tx, orgId, userId);
-    if (!current) return { ok: false, code: "not_found" };
-    if (current === "owner" && (await isLastOwner(tx, orgId))) {
+    const current = await lockOrgRoles(tx, orgId, userId, actorId);
+    if (!current.target) return { ok: false, code: "not_found" };
+    if (current.target === "owner" && (await isLastOwner(tx, orgId))) {
       return { ok: false, code: "last_owner" };
     }
+    if (current.actor !== "owner") return { ok: false, code: "forbidden" };
     await tx`DELETE FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId}`;
     return { ok: true };
   });
