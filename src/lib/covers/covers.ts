@@ -29,7 +29,7 @@ export async function saveCover(
     if (event.status === "cancelled") return { ok: false, code: "event_cancelled" };
     await tx`
       INSERT INTO event_covers (event_id, content_type, bytes)
-      VALUES (${eventId}, ${contentType}, ${Buffer.from(bytes)})
+      VALUES (${eventId}, ${contentType}, ${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)})
       ON CONFLICT (event_id) DO UPDATE
         SET content_type = EXCLUDED.content_type, bytes = EXCLUDED.bytes, updated_at = now()`;
     await tx`UPDATE events SET has_cover = true, updated_at = now() WHERE id = ${eventId}`;

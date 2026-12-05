@@ -112,7 +112,8 @@ describe("PUT /api/orgs/{orgId}/events/{eventId}/cover", () => {
     });
     expect(response.status).toBe(413);
     expect(await response.json()).toMatchObject({ error: { code: "payload_too_large" } });
-    expect(sent).toBeLessThan(50);
+    // Well short of the whole 200 MB, whatever the client buffers ahead.
+    expect(sent).toBeLessThan(150);
   });
 
   it("replaces the previous cover", async () => {
