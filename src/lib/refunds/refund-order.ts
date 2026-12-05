@@ -94,7 +94,9 @@ const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  *    anything is written, so they never use up a key.
  */
 export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderResult> {
-  const ticketIds = [...new Set(input.ticketIds.map((id) => id.toLowerCase()))].toSorted(byId);
+  // Distinct ids in request order for the response; sorted for the hash and the locks.
+  const requested = [...new Set(input.ticketIds.map((id) => id.toLowerCase()))];
+  const ticketIds = requested.toSorted(byId);
   const hash = requestHash(input.orderId, ticketIds);
 
   return db().begin(async (tx): Promise<RefundOrderResult> => {
@@ -173,7 +175,7 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
         id: entry.id,
         order_id: orderRow.id,
         amount_cents: amountCents,
-        ticket_ids: ticketIds,
+        ticket_ids: requested,
         created_at: entry.created_at.toISOString(),
       },
       order: toOrder(orderRow, items),

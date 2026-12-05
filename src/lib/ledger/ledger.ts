@@ -37,11 +37,15 @@ export async function readLedger(
   cursorScope: string,
 ): Promise<LedgerPage> {
   const sql = db();
-  const inScope = () => sql`
-    FROM ledger_entries l
-    JOIN orders o ON o.id = l.order_id
-    JOIN events e ON e.id = o.event_id
-    WHERE l.org_id = ${orgId} ${ledEventsCondition(sql, scope, "e")}`;
+  // Leading everything needs no join to the events, so the org index serves the page.
+  const inScope = () =>
+    scope.led === "all"
+      ? sql`FROM ledger_entries l WHERE l.org_id = ${orgId}`
+      : sql`
+          FROM ledger_entries l
+          JOIN orders o ON o.id = l.order_id
+          JOIN events e ON e.id = o.event_id
+          WHERE l.org_id = ${orgId} ${ledEventsCondition(sql, scope, "e")}`;
 
   // One statement, so the summary and the page read the same snapshot.
   const rows = await sql<(EntryRow & { gross: number; refunded: number })[]>`

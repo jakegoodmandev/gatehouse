@@ -24,8 +24,6 @@ import {
 } from "./test/refunds.ts";
 import { createWebhook, webhookBody } from "./test/webhooks.ts";
 
-const byId = (a: string | undefined, b: string | undefined) => ((a ?? "") < (b ?? "") ? -1 : 1);
-
 async function ticketStatuses(orderId: string, token: string) {
   const response = await getOrder(orderId, token);
   return orderBody.parse(response.body).tickets.map((t) => [t.id, t.status] as const);
@@ -49,7 +47,7 @@ describe("POST /orgs/{orgId}/orders/{orderId}/refunds", () => {
     expect(response.status).toBe(201);
     const { refund: created, order } = refundBody.parse(response.body);
     expect(created).toMatchObject({ order_id: sale.order.id, amount_cents: 3000 });
-    expect(created.ticket_ids.toSorted(byId)).toEqual([first, second].toSorted(byId));
+    expect(created.ticket_ids).toEqual([first, second]);
     expect(created.created_at).toMatch(/Z$/);
     expect(order).toMatchObject({ id: sale.order.id, status: "partially_refunded" });
     expect(await ticketStatuses(sale.order.id, sale.buyer.token)).toEqual(

@@ -53,7 +53,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 
 ## Refunds and ledger
 
-- **Refund objects are `{id, order_id, amount_cents, ticket_ids, created_at}`.** A Refund is its `refund` ledger entry: `id` and `created_at` are the entry's, and there is no separate refunds table. `ticket_ids` are the distinct ids refunded, lowercase and sorted.
+- **Refund objects are `{id, order_id, amount_cents, ticket_ids, created_at}`.** A Refund is its `refund` ledger entry: `id` and `created_at` are the entry's, and there is no separate refunds table. `ticket_ids` are the distinct ids refunded, lowercase, in request order.
 - **Check order for refunds:** 401 → 404 (order not in this org or its event not covered) → 403 (event not Led) → 400 (`Idempotency-Key`, body shape) → a used key (replay the stored 201, or 409 `idempotency_conflict`) → 409 `invalid_order_state` → 400 (empty list, or a ticket that isn't this order's) → 409 `already_refunded` → 409 `ticket_checked_in`. The order's state comes before the ticket checks, so refunding a pending, cancelled or fully refunded order is always `invalid_order_state`, whatever ids are sent.
 - **Refunding $0 tickets is allowed.** It voids the tickets, releases the units, and writes a `refund` ledger entry of 0, because each refund writes one entry.
 - **A repeated ticket id counts once**, and the idempotency hash uses the distinct ids sorted, so their order doesn't make two requests different.
