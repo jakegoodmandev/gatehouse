@@ -81,7 +81,7 @@ export const leadsAnywhere = (scope: EventScope): boolean =>
  * everything. Events with no team are Led only by a scope that leads everything (an Owner).
  */
 export function ledEventsCondition(
-  sql: Sql,
+  sql: Sql | TransactionSql,
   scope: EventScope,
   eventsAlias?: string,
 ): PendingQuery<Row[]> {
