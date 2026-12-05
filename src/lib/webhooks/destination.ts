@@ -16,10 +16,32 @@ export function parseWebhookUrl(raw: string): URL | null {
 }
 
 /** The URL's host without IPv6 brackets, lowercase. */
-export const hostOf = (url: URL) => url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+export const hostOf = (url: URL) =>
+  url.hostname
+    .replace(/^\[(.*)\]$/, "$1")
+    .replace(/\.$/, "")
+    .toLowerCase();
 
 /** True when the host is listed in `WEBHOOK_ALLOWED_HOSTS` (exact match, case ignored). */
 export const isAllowedHost = (host: string) => config().WEBHOOK_ALLOWED_HOSTS.includes(host);
+
+/**
+ * Longest a host lookup may take. A slower answer counts as unresolved, so registration
+ * never hangs on DNS and an attempt always ends well inside the worker's lease.
+ */
+const LOOKUP_TIMEOUT_MS = 3000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type Resolution =
   | { ok: true; addresses: { address: string; family: number }[] }
@@ -41,7 +63,7 @@ export async function resolveHost(host: string): Promise<Resolution> {
   if (!allowed && isBlockedName(host)) return { ok: false, reason: "blocked" };
   let addresses: { address: string; family: number }[];
   try {
-    addresses = await lookup(host, { all: true, verbatim: true });
+    addresses = await withTimeout(lookup(host, { all: true, verbatim: true }), LOOKUP_TIMEOUT_MS);
   } catch {
     return { ok: false, reason: "unresolved" };
   }

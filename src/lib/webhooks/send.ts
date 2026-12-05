@@ -23,7 +23,7 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
   void (async () => {
     let resolution: Resolution;
     try {
-      resolution = await resolveHost(hostname.toLowerCase());
+      resolution = await resolveHost(hostname.replace(/\.$/, "").toLowerCase());
     } catch {
       fail("webhook host lookup failed", "ENOTFOUND");
       return;
@@ -37,9 +37,7 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
       return;
     }
     const wanted = options.family === 6 || options.family === 4 ? options.family : 0;
-    const first =
-      resolution.addresses.find((entry) => wanted === 0 || entry.family === wanted) ??
-      resolution.addresses[0];
+    const first = resolution.addresses.find((entry) => wanted === 0 || entry.family === wanted);
     if (!first) {
       fail("webhook host unresolved", "ENOTFOUND");
       return;

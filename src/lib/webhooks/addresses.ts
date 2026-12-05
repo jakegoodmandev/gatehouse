@@ -28,7 +28,9 @@ const BLOCKED_V6: readonly (readonly [string, number])[] = [
   ["::", 128], // unspecified
   ["::1", 128], // loopback
   ["100::", 64], // discard
+  ["2001::", 32], // Teredo
   ["2001:db8::", 32], // documentation
+  ["64:ff9b:1::", 48], // local-use NAT64
   ["fc00::", 7], // unique local (AWS metadata fd00:ec2::254)
   ["fe80::", 10], // link-local
   ["fec0::", 10], // site-local (deprecated)
@@ -74,6 +76,7 @@ const inRange = (value: bigint, bits: number, [base, prefix]: Range) =>
 function embeddedV4(value: bigint): bigint | null {
   const high96 = value >> 32n;
   if (high96 === 0xffffn || high96 === 0n) return value & 0xffffffffn; // ::ffff:a.b.c.d, ::a.b.c.d
+  if (high96 === 0xffff0000n) return value & 0xffffffffn; // ::ffff:0:a.b.c.d (translated)
   if (high96 === 0x64ff9b0000000000000000n) return value & 0xffffffffn; // 64:ff9b::/96
   if (value >> 112n === 0x2002n) return (value >> 80n) & 0xffffffffn; // 2002:AABB:CCDD::/16
   return null;

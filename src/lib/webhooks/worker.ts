@@ -106,11 +106,13 @@ export function startDeliveryWorker(): { stop: () => Promise<void> } {
     }
   }
 
-  const timer = setInterval(() => void tick(), POLL_MS);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  // Polling starts only once the old leases are cleared, so no claim made now is undone.
   const ready = (async () => {
     await sql`UPDATE webhook_deliveries SET leased_until = NULL
       WHERE status = 'pending' AND leased_until IS NOT NULL`;
     const listener = await sql.listen("webhook_deliveries", () => void tick());
+    if (!stopped) timer = setInterval(() => void tick(), POLL_MS);
     void tick();
     return listener;
   })().catch((error: unknown) => {
