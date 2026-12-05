@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
+import { coverForm, pngBytes, uploadCover } from "./test/covers.ts";
 import {
   createdEventId,
   createdTicketTypeId,
@@ -13,7 +14,14 @@ import {
   validTicketType,
 } from "./test/events.ts";
 import { api } from "./test/http.ts";
-import { createdOrderId, getOrder, GOOD_CARD, oneLine, payOrder } from "./test/orders.ts";
+import {
+  cancelOrder,
+  createdOrderId,
+  getOrder,
+  GOOD_CARD,
+  oneLine,
+  payOrder,
+} from "./test/orders.ts";
 import { authed, orgWithOwner } from "./test/orgs.ts";
 import { createdTeamId, deleteTeam, joinTeam, removeTeamMember } from "./test/teams.ts";
 
@@ -130,8 +138,24 @@ describe("Event Scope", () => {
       api(`${base}/cancel`, { method: "POST", ...authed(token) }),
       api(`${base}/ticket-types`, jsonRequest("POST", validTicketType, token)),
       api(`${base}/ticket-types/${sportsTicketType}`, jsonRequest("PATCH", { name: "X" }, token)),
+      uploadCover(orgId, events.sports, token, coverForm(pngBytes())),
     ]);
-    expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404, 404, 404]);
+    expect(responses.map((response) => response.status)).toEqual([
+      404, 404, 404, 404, 404, 404, 404,
+    ]);
+  });
+
+  it("lets Scoped Staff upload a cover only to events they Cover", async () => {
+    const { orgId, events, people } = await torontoOrg();
+    const upload = (eventId: string) =>
+      uploadCover(orgId, eventId, people.music.token, coverForm(pngBytes()));
+    expect((await upload(events.music)).status).toBe(200);
+    expect((await upload(events.none)).status).toBe(200);
+    for (const hidden of [events.toronto, events.sports]) {
+      const response = await upload(hidden);
+      expect(response.status).toBe(404);
+      expect(response.body).toMatchObject({ error: { code: "not_found" } });
+    }
   });
 
   it("restores full access when Staff leave their last team", async () => {
@@ -361,17 +385,24 @@ describe("team_id on PATCH (moving an event)", () => {
 });
 
 describe("Event Scope on orders", () => {
+  /** Publishes the event with one ticket type, then the buyer orders one ticket. */
+  const orderOn = async (
+    org: { orgId: string; owner: { token: string } },
+    eventId: string,
+    buyerToken: string,
+  ) => {
+    const ticketTypeId = await createdTicketTypeId(org.orgId, eventId, org.owner.token);
+    const published = await eventAction(org.orgId, eventId, "publish", org.owner.token);
+    if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
+    return createdOrderId(eventId, buyerToken, oneLine(ticketTypeId));
+  };
+
   it("shows Scoped Staff only the orders of events they Cover", async () => {
-    const { owner, orgId, events, people } = await torontoOrg();
+    const org = await torontoOrg();
+    const { orgId, events, people } = org;
     const buyer = await registeredUser("Buyer");
-    const orderOn = async (eventId: string) => {
-      const ticketTypeId = await createdTicketTypeId(orgId, eventId, owner.token);
-      const published = await eventAction(orgId, eventId, "publish", owner.token);
-      if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
-      return createdOrderId(eventId, buyer.token, oneLine(ticketTypeId));
-    };
-    const musicOrder = await orderOn(events.music);
-    const sportsOrder = await orderOn(events.sports);
+    const musicOrder = await orderOn(org, events.music, buyer.token);
+    const sportsOrder = await orderOn(org, events.sports, buyer.token);
     const token = people.music.token;
 
     expect((await getOrder(musicOrder, token)).status).toBe(200);
@@ -387,5 +418,33 @@ describe("Event Scope on orders", () => {
     expect(await listed(token)).toEqual([musicOrder]);
     expect(await listed(people.unscoped.token)).toEqual([musicOrder, sportsOrder]);
     expect((await getOrder(sportsOrder, people.unscoped.token)).status).toBe(200);
+  });
+
+  it("lets only the buyer cancel: 404 outside the scope, 403 for Covering Staff", async () => {
+    const org = await torontoOrg();
+    const { events, people } = org;
+    const buyer = await registeredUser("Buyer");
+    const musicOrder = await orderOn(org, events.music, buyer.token);
+    const sportsOrder = await orderOn(org, events.sports, buyer.token);
+    const token = people.music.token;
+
+    const outOfScope = await cancelOrder(sportsOrder, token);
+    expect(outOfScope.status).toBe(404);
+    expect(outOfScope.body).toMatchObject({ error: { code: "not_found" } });
+    const covered = await cancelOrder(musicOrder, token);
+    expect(covered.status).toBe(403);
+    expect(covered.body).toMatchObject({ error: { code: "forbidden" } });
+    expect((await getOrder(musicOrder, buyer.token)).body).toMatchObject({
+      order: { status: "pending" },
+    });
+  });
+
+  it("lets Staff cancel their own order on an event their scope doesn't Cover", async () => {
+    const org = await torontoOrg();
+    const ownOrder = await orderOn(org, org.events.sports, org.people.music.token);
+
+    const response = await cancelOrder(ownOrder, org.people.music.token);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ order: { id: ownOrder, status: "cancelled" } });
   });
 });
