@@ -13,6 +13,7 @@ import {
   validTicketType,
 } from "./test/events.ts";
 import { api } from "./test/http.ts";
+import { createdOrderId, getOrder, GOOD_CARD, oneLine, payOrder } from "./test/orders.ts";
 import { authed, orgWithOwner } from "./test/orgs.ts";
 import { createdTeamId, deleteTeam, joinTeam, removeTeamMember } from "./test/teams.ts";
 
@@ -356,5 +357,35 @@ describe("team_id on PATCH (moving an event)", () => {
       }
     }
     for (const outcome of outcomes) expect(["200/409", "404/204"]).toContain(outcome);
+  });
+});
+
+describe("Event Scope on orders", () => {
+  it("shows Scoped Staff only the orders of events they Cover", async () => {
+    const { owner, orgId, events, people } = await torontoOrg();
+    const buyer = await registeredUser("Buyer");
+    const orderOn = async (eventId: string) => {
+      const ticketTypeId = await createdTicketTypeId(orgId, eventId, owner.token);
+      const published = await eventAction(orgId, eventId, "publish", owner.token);
+      if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
+      return createdOrderId(eventId, buyer.token, oneLine(ticketTypeId));
+    };
+    const musicOrder = await orderOn(events.music);
+    const sportsOrder = await orderOn(events.sports);
+    const token = people.music.token;
+
+    expect((await getOrder(musicOrder, token)).status).toBe(200);
+    expect((await getOrder(sportsOrder, token)).status).toBe(404);
+    expect((await payOrder(musicOrder, token, { card_number: GOOD_CARD })).status).toBe(403);
+    expect((await payOrder(sportsOrder, token, { card_number: GOOD_CARD })).status).toBe(404);
+
+    const listed = async (who: string) => {
+      const response = await api(`/api/orgs/${orgId}/orders?limit=100`, authed(who));
+      expect(response.status).toBe(200);
+      return eventPage.parse(response.body).items.map((item) => item.id);
+    };
+    expect(await listed(token)).toEqual([musicOrder]);
+    expect(await listed(people.unscoped.token)).toEqual([musicOrder, sportsOrder]);
+    expect((await getOrder(sportsOrder, people.unscoped.token)).status).toBe(200);
   });
 });
