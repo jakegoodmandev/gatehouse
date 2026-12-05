@@ -5,6 +5,12 @@ import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import {
+  addTeamMember,
+  listTeamMembers,
+  removeTeamMember,
+  type TeamRole,
+} from "../lib/teams/members.ts";
+import {
   createTeam,
   deleteTeam,
   getTeam,
@@ -99,5 +105,50 @@ teamRoutes.delete("/orgs/:orgId/teams/:teamId", async (c) => {
     }
     throw TEAM_ERRORS[result.code]();
   }
+  return c.body(null, 204);
+});
+
+teamRoutes.get("/orgs/:orgId/teams/:teamId/members", async (c) => {
+  const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
+  const scope = `team-members:${teamId}`;
+  const page = parsePageQuery(c.req.query(), scope);
+  return c.json(await listTeamMembers(teamId, page, scope));
+});
+
+const memberNotFound = () => new ApiError("not_found", "Member not found.");
+const cantManage = () =>
+  new ApiError("forbidden", "Only owners, or Leads within their Subtree, can change this.");
+
+teamRoutes.post("/orgs/:orgId/teams/:teamId/members", async (c) => {
+  const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
+  const body = await readJson(c.req.raw, looseBody);
+  if (typeof body.user_id !== "string") {
+    throw new ApiError("validation_error", "user_id must be a user id.");
+  }
+  const userId = parseId(body.user_id);
+  if (!userId) throw memberNotFound();
+  const role: TeamRole | null = body.role === "lead" || body.role === "member" ? body.role : null;
+  const result = await addTeamMember(c.var.orgId, c.var.user.id, teamId, userId, role);
+  if (!result.ok) {
+    switch (result.code) {
+      case "not_found":
+        throw memberNotFound();
+      case "forbidden":
+        throw cantManage();
+      case "validation_error":
+        throw new ApiError("validation_error", "role must be lead or member.");
+      case "already_member":
+        throw new ApiError("already_member", "This user is already in this team.");
+    }
+  }
+  return c.json(result.membership, 201);
+});
+
+teamRoutes.delete("/orgs/:orgId/teams/:teamId/members/:userId", async (c) => {
+  const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
+  const userId = parseId(c.req.param("userId"));
+  if (!userId) throw memberNotFound();
+  const result = await removeTeamMember(c.var.orgId, c.var.user.id, teamId, userId);
+  if (!result.ok) throw result.code === "forbidden" ? cantManage() : memberNotFound();
   return c.body(null, 204);
 });
