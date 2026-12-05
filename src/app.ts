@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { secureHeaders } from "hono/secure-headers";
 import type { ErrorCode } from "./lib/http/errors.ts";
 import { ApiError, ERROR_STATUS, errorBody } from "./lib/http/errors.ts";
 import { requireAuth } from "./lib/http/require-auth.ts";
@@ -65,6 +66,8 @@ function logError(c: Context, msg: string, error: DriverError): void {
 export function createApp(): Hono {
   const app = new Hono();
 
+  // nosniff matters most for uploaded covers; cross-origin reads stay allowed for embedding.
+  app.use("*", secureHeaders({ crossOriginResourcePolicy: false }));
   app.route("/api", healthRoutes);
   app.route("/api", authRoutes);
   // Everything under /api/orgs needs a token, and everything inside one org needs

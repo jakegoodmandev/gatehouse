@@ -37,6 +37,26 @@ export async function isMember(orgId: string, userId: string): Promise<boolean> 
 }
 
 /**
+ * True when `byUserId` changed the actor's role after `since`. The Owner check runs on the
+ * role read before the org lock; when two Owners demote each other at once and one request
+ * commits before the other reads that role, the loser looks like plain staff. A demotion by
+ * the target that landed after the loser's request arrived was concurrent with it, so the
+ * request goes on to the locked check, which answers 409 `last_owner`.
+ */
+export async function wasDemotedDuringRequest(
+  orgId: string,
+  actorId: string,
+  byUserId: string,
+  since: Date,
+): Promise<boolean> {
+  const [row] = await db()`
+    SELECT 1 FROM org_members
+    WHERE org_id = ${orgId} AND user_id = ${actorId} AND role = 'staff'
+      AND role_changed_by = ${byUserId} AND role_changed_at >= ${since}`;
+  return row !== undefined;
+}
+
+/**
  * Locks the Organization so changes that could drop its last Owner run one at a time,
  * then returns the target's and the actor's current roles (null if not a Member).
  * FOR NO KEY UPDATE doesn't block rows elsewhere that reference the org.
@@ -84,7 +104,8 @@ export async function changeMemberRole(
     if (current.actor !== "owner") return { ok: false, code: "forbidden" };
     const [row] = await tx<MemberRow[]>`
       WITH updated AS (
-        UPDATE org_members SET role = ${role}
+        UPDATE org_members
+        SET role = ${role}, role_changed_by = ${actorId}, role_changed_at = ${new Date()}
         WHERE org_id = ${orgId} AND user_id = ${userId}
         RETURNING user_id, role
       )
