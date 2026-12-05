@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { MemberEnv } from "../lib/http/require-member.ts";
 import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
+import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import {
   addTeamMember,
@@ -15,6 +15,7 @@ import {
   deleteTeam,
   getTeam,
   listTeams,
+  mightManageTeams,
   type TeamChangeFailure,
   updateTeam,
 } from "../lib/teams/teams.ts";
@@ -57,9 +58,34 @@ const nameField = (value: unknown): string | null => {
   return parsed.success ? parsed.data : null;
 };
 
+/**
+ * Runs `parse`, but when it fails with 400 and the caller couldn't manage any team here
+ * anyway, answers 403 instead, keeping 403 before 400 for bodies too broken to judge.
+ */
+async function forbiddenBeforeInvalid<T>(
+  c: { var: { orgId: string; user: { id: string } } },
+  teamId: string | null,
+  parse: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await parse();
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.code === "validation_error" &&
+      !(await mightManageTeams(c.var.orgId, c.var.user.id, teamId))
+    ) {
+      throw TEAM_ERRORS.forbidden();
+    }
+    throw error;
+  }
+}
+
 teamRoutes.post("/orgs/:orgId/teams", async (c) => {
-  const body = await readJson(c.req.raw, looseBody);
-  const parent = parentField(body.parent_team_id ?? null);
+  const { body, parent } = await forbiddenBeforeInvalid(c, null, async () => {
+    const raw = await readJson(c.req.raw, looseBody);
+    return { body: raw, parent: parentField(raw.parent_team_id ?? null) };
+  });
   const result = await createTeam(c.var.orgId, c.var.user.id, {
     name: nameField(body.name),
     parentTeamId: parent,
@@ -83,7 +109,7 @@ export async function orgTeamId(orgId: string, rawTeamId: string): Promise<strin
 
 teamRoutes.patch("/orgs/:orgId/teams/:teamId", async (c) => {
   const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
-  if (c.var.role !== "owner") throw TEAM_ERRORS.forbidden();
+  assertOwner(c);
   const body = await readJson(c.req.raw, looseBody);
   if (body.name === undefined && body.parent_team_id === undefined) {
     throw new ApiError("validation_error", "Send name, parent_team_id or both.");
@@ -99,7 +125,7 @@ teamRoutes.patch("/orgs/:orgId/teams/:teamId", async (c) => {
 
 teamRoutes.delete("/orgs/:orgId/teams/:teamId", async (c) => {
   const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
-  if (c.var.role !== "owner") throw TEAM_ERRORS.forbidden();
+  assertOwner(c);
   const result = await deleteTeam(c.var.orgId, c.var.user.id, teamId);
   if (!result.ok) {
     if (result.code === "team_not_empty") {
@@ -123,10 +149,13 @@ const cantManage = () =>
 
 teamRoutes.post("/orgs/:orgId/teams/:teamId/members", async (c) => {
   const teamId = await orgTeamId(c.var.orgId, c.req.param("teamId"));
-  const body = await readJson(c.req.raw, looseBody);
-  if (typeof body.user_id !== "string") {
-    throw new ApiError("validation_error", "user_id must be a user id.");
-  }
+  const body = await forbiddenBeforeInvalid(c, teamId, async () => {
+    const raw = await readJson(c.req.raw, looseBody);
+    if (typeof raw.user_id !== "string") {
+      throw new ApiError("validation_error", "user_id must be a user id.");
+    }
+    return { user_id: raw.user_id, role: raw.role };
+  });
   const userId = parseId(body.user_id);
   if (!userId) throw memberNotFound();
   const role: TeamRole | null = body.role === "lead" || body.role === "member" ? body.role : null;

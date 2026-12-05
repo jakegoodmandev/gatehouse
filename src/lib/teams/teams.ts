@@ -60,11 +60,41 @@ export async function leadsAnyOf(
   return row !== undefined;
 }
 
-/** The caller's current org role, read inside the transaction (null if no longer a Member). */
+/**
+ * The caller's current org role (null if no longer a Member), locked so a concurrent
+ * demotion or removal waits until this tree change commits.
+ */
 async function currentRole(tx: TransactionSql, orgId: string, userId: string) {
   const [row] = await tx<{ role: "owner" | "staff" }[]>`
-    SELECT role FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId}`;
+    SELECT role FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId} FOR SHARE`;
   return row?.role ?? null;
+}
+
+/**
+ * Whether the caller could manage something here, used only to put 403 before 400 when a
+ * body is too malformed to judge: an Owner, or a Lead of the team or an ancestor (or of
+ * any team, when no team is named).
+ */
+export async function mightManageTeams(
+  orgId: string,
+  actorId: string,
+  teamId: string | null,
+): Promise<boolean> {
+  const [row] = await db()`
+    WITH RECURSIVE up AS (
+      SELECT id, parent_team_id, 1 AS level FROM teams WHERE id = ${teamId} AND org_id = ${orgId}
+      UNION ALL
+      SELECT t.id, t.parent_team_id, up.level + 1 FROM teams t JOIN up ON t.id = up.parent_team_id
+      WHERE up.level < ${MAX_TEAM_DEPTH + 1}
+    )
+    SELECT 1 WHERE EXISTS (
+      SELECT 1 FROM org_members WHERE org_id = ${orgId} AND user_id = ${actorId} AND role = 'owner'
+    ) OR EXISTS (
+      SELECT 1 FROM team_members
+      WHERE org_id = ${orgId} AND user_id = ${actorId} AND role = 'lead'
+        AND (${teamId}::uuid IS NULL OR team_id IN (SELECT id FROM up))
+    )`;
+  return row !== undefined;
 }
 
 /** Levels in the subtree under a team: 1 for a team with no children. */

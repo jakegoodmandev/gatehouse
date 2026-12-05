@@ -3,7 +3,14 @@ import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
 import { api, type ApiResponse } from "./test/http.ts";
 import { addMember, authed, orgWithMember, orgWithOwner } from "./test/orgs.ts";
-import { createdTeamId, createTeam, deleteTeam, joinTeam, updateTeam } from "./test/teams.ts";
+import {
+  addTeamMember,
+  createdTeamId,
+  createTeam,
+  deleteTeam,
+  joinTeam,
+  updateTeam,
+} from "./test/teams.ts";
 
 const page = z.object({ items: z.array(z.unknown()), next_cursor: z.string().nullable() });
 const errorBody = z.object({ error: z.object({ code: z.string() }) });
@@ -184,5 +191,19 @@ describe("DELETE /api/orgs/:orgId/teams/:teamId", () => {
     ).toBe(404);
     expect((await deleteTeam(orgId, parent, owner.token)).status).toBe(204);
     expect((await deleteTeam(orgId, parent, owner.token)).status).toBe(404);
+  });
+});
+
+describe("403 before 400 for unjudgeable bodies", () => {
+  it("gives Staff 403 for a malformed team or membership body, an Owner 400", async () => {
+    const { owner, orgId, member } = await orgWithMember("staff");
+    const team = await createdTeamId(orgId, owner.token);
+    const bad = { name: "A", parent_team_id: 5 };
+    expect((await createTeam(orgId, member.token, bad)).status).toBe(403);
+    expect((await createTeam(orgId, owner.token, bad)).status).toBe(400);
+    expect((await addTeamMember(orgId, team, member.token, { user_id: 5 })).status).toBe(403);
+    expect((await addTeamMember(orgId, team, owner.token, { user_id: 5 })).status).toBe(400);
+    await joinTeam(orgId, team, owner.token, member.id, "lead");
+    expect((await addTeamMember(orgId, team, member.token, {})).status).toBe(400);
   });
 });
