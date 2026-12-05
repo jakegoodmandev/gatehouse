@@ -1,3 +1,4 @@
+import type { TransactionSql } from "postgres";
 import { createHash } from "node:crypto";
 import { db } from "../../db/client.ts";
 import { coveredEventsCondition, type EventScope, ledEventsCondition } from "../events/scope.ts";
@@ -75,22 +76,94 @@ function requestHash(orderId: string, ticketIds: readonly string[]): string {
 
 type TicketRow = { id: string; ticket_type_id: string; status: string; price_cents: number };
 
+/** A Ticket being refunded: its type and the price locked in when it was bought. */
+export type RefundedTicket = { id: string; ticket_type_id: string; price_cents: number };
+
 const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * The writes of one Refund, shared by refunds and Event cancellation. The caller holds the
+ * order row and `tickets` (none void, all this order's) locked, and checks everything first.
+ * The tickets become void, their units leave `sold` (ticket types in id order, after the
+ * order, as in payment), the order becomes `refunded` once no ticket is left, else
+ * `partially_refunded`, one `refund` ledger entry is written for the locked-in prices (0
+ * included) and `order.refunded` is queued. It doesn't promote: the caller decides whether
+ * the released types promote from their Waitlists, in `releasedTypeIds` (id order).
+ */
+export async function writeRefund(
+  tx: TransactionSql,
+  orderId: string,
+  tickets: readonly RefundedTicket[],
+  responseTicketIds: readonly string[],
+): Promise<{ body: RefundResponse; releasedTypeIds: string[] }> {
+  const voided = await tx`
+    UPDATE tickets SET status = 'void', updated_at = now()
+    WHERE order_id = ${orderId} AND id = ANY(${tickets.map((t) => t.id)}::uuid[])
+      AND status <> 'void'
+    RETURNING id`;
+  // Unreachable while the tickets are locked; throwing rolls everything back.
+  if (voided.length !== tickets.length) throw new Error("ticket void failed under lock");
+
+  const units = new Map<string, number>();
+  for (const t of tickets) units.set(t.ticket_type_id, (units.get(t.ticket_type_id) ?? 0) + 1);
+  const released = [...units].toSorted(([a], [b]) => byId(a, b));
+  for (const [ticketTypeId, count] of released) {
+    const updated = await tx`
+      UPDATE ticket_types SET sold = sold - ${count}, updated_at = now()
+      WHERE id = ${ticketTypeId} AND sold >= ${count}
+      RETURNING id`;
+    if (updated.length !== 1) throw new Error("sold units missing for refunded tickets");
+  }
+
+  const [orderRow] = await tx<(OrderRow & { org_id: string })[]>`
+    UPDATE orders o SET updated_at = now(),
+      status = CASE WHEN EXISTS (
+        SELECT 1 FROM tickets t WHERE t.order_id = o.id AND t.status <> 'void'
+      ) THEN 'partially_refunded' ELSE 'refunded' END
+    FROM events e
+    WHERE o.id = ${orderId} AND e.id = o.event_id
+    RETURNING ${tx(ORDER_COLUMNS.map((column) => `o.${column}`))}, e.org_id`;
+  if (!orderRow) throw new Error("refunded order disappeared under lock");
+  const items = await tx<OrderItem[]>`
+    SELECT ticket_type_id, quantity, unit_price_cents FROM order_items
+    WHERE order_id = ${orderId} ORDER BY position`;
+
+  const amountCents = tickets.reduce((sum, t) => sum + t.price_cents, 0);
+  const [entry] = await tx<{ id: string; created_at: Date }[]>`
+    INSERT INTO ledger_entries (org_id, order_id, type, amount_cents)
+    VALUES (${orderRow.org_id}, ${orderRow.id}, 'refund', ${amountCents})
+    RETURNING id, created_at`;
+  if (!entry) throw new Error("ledger insert returned no row");
+
+  const body: RefundResponse = {
+    refund: {
+      id: entry.id,
+      order_id: orderRow.id,
+      amount_cents: amountCents,
+      ticket_ids: [...responseTicketIds],
+      created_at: entry.created_at.toISOString(),
+    },
+    order: toOrder(orderRow, items),
+  };
+  // In this transaction, so the Delivery exists exactly when the refund does (ADR 0002).
+  await tx`SELECT enqueue_webhook_deliveries(${orderRow.org_id}, ${orderRow.event_id},
+    'order.refunded', ${tx.json(body)})`;
+  return { body, releasedTypeIds: released.map(([ticketTypeId]) => ticketTypeId) };
+}
 
 /**
  * Refunds tickets of an Order, all or nothing, in one transaction:
  *
  * 1. A per-(user, endpoint, key) advisory lock serializes requests with the same key; a
  *    stored response for the same request is replayed, another request is a conflict.
- * 2. The order row is locked, so refunds of one order run one at a time. The list must be
- *    non-empty and every ticket this order's (400), checked first since 400 precedes 409.
- *    The tickets are locked in id order.
+ * 2. The order's event is locked for share, so an Event cancellation waits for the refund
+ *    (or the refund for it). Then the order row is locked, so refunds of one order run one
+ *    at a time. The list must be non-empty and every ticket this order's (400), checked
+ *    first since 400 precedes 409. The tickets are locked in id order.
  * 3. Then the order must be `paid` or `partially_refunded` (409 `invalid_order_state`),
  *    and no ticket void (409 `already_refunded`) or checked in (409 `ticket_checked_in`).
- * 4. The tickets become void, their units leave `sold` (ticket types in id order, after
- *    the order, as in payment), the order becomes `refunded` once no ticket is left, else
- *    `partially_refunded`, one `refund` ledger entry is written for the locked-in prices
- *    (0 included) and `order.refunded` is queued. Then each of those ticket types
+ * 4. `writeRefund` voids the tickets, releases their units, updates the order, writes the
+ *    `refund` ledger entry and queues `order.refunded`. Then each of those ticket types
  *    promotes from its Waitlist.
  * 5. The response is stored under the key in the same transaction; failures return before
  *    anything is written, so they never use up a key.
@@ -113,11 +186,15 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
         : { ok: false, code: "idempotency_conflict" };
     }
 
-    const [current] = await tx<{ status: OrderStatus }[]>`
-      SELECT o.status FROM orders o JOIN events e ON e.id = o.event_id
+    // The event before the order, in a statement of its own: see `cancelEvent`.
+    const [event] = await tx`
+      SELECT e.id FROM orders o JOIN events e ON e.id = o.event_id
       WHERE o.id = ${input.orderId} AND e.org_id = ${input.orgId}
-      FOR UPDATE OF o`;
-    if (!current) return { ok: false, code: "not_found" };
+      FOR SHARE OF e`;
+    if (!event) return { ok: false, code: "not_found" };
+    const [current] = await tx<{ status: OrderStatus }[]>`
+      SELECT status FROM orders WHERE id = ${input.orderId} FOR UPDATE`;
+    if (!current) throw new Error("order vanished under its event lock");
 
     if (ticketIds.length === 0 || ticketIds.some((id) => !idSchema.safeParse(id).success)) {
       return { ok: false, code: "validation_error" };
@@ -135,59 +212,9 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
       return { ok: false, code: "ticket_checked_in" };
     }
 
-    const voided = await tx`
-      UPDATE tickets SET status = 'void', updated_at = now()
-      WHERE id = ANY(${ticketIds}::uuid[]) AND status = 'valid'
-      RETURNING id`;
-    // Unreachable while the tickets are locked; throwing rolls everything back.
-    if (voided.length !== tickets.length) throw new Error("ticket void failed under lock");
-
-    const units = new Map<string, number>();
-    for (const t of tickets) units.set(t.ticket_type_id, (units.get(t.ticket_type_id) ?? 0) + 1);
-    const released = [...units].toSorted(([a], [b]) => byId(a, b));
-    for (const [ticketTypeId, count] of released) {
-      const updated = await tx`
-        UPDATE ticket_types SET sold = sold - ${count}, updated_at = now()
-        WHERE id = ${ticketTypeId} AND sold >= ${count}
-        RETURNING id`;
-      if (updated.length !== 1) throw new Error("sold units missing for refunded tickets");
-    }
-
-    const [orderRow] = await tx<(OrderRow & { org_id: string })[]>`
-      UPDATE orders o SET updated_at = now(),
-        status = CASE WHEN EXISTS (
-          SELECT 1 FROM tickets t WHERE t.order_id = o.id AND t.status <> 'void'
-        ) THEN 'partially_refunded' ELSE 'refunded' END
-      FROM events e
-      WHERE o.id = ${input.orderId} AND e.id = o.event_id
-      RETURNING ${tx(ORDER_COLUMNS.map((column) => `o.${column}`))}, e.org_id`;
-    if (!orderRow) throw new Error("refunded order disappeared under lock");
-    const items = await tx<OrderItem[]>`
-      SELECT ticket_type_id, quantity, unit_price_cents FROM order_items
-      WHERE order_id = ${input.orderId} ORDER BY position`;
-
-    const amountCents = tickets.reduce((sum, t) => sum + t.price_cents, 0);
-    const [entry] = await tx<{ id: string; created_at: Date }[]>`
-      INSERT INTO ledger_entries (org_id, order_id, type, amount_cents)
-      VALUES (${orderRow.org_id}, ${orderRow.id}, 'refund', ${amountCents})
-      RETURNING id, created_at`;
-    if (!entry) throw new Error("ledger insert returned no row");
-
-    const body: RefundResponse = {
-      refund: {
-        id: entry.id,
-        order_id: orderRow.id,
-        amount_cents: amountCents,
-        ticket_ids: requested,
-        created_at: entry.created_at.toISOString(),
-      },
-      order: toOrder(orderRow, items),
-    };
-    // In this transaction, so the Delivery exists exactly when the refund does (ADR 0002).
-    await tx`SELECT enqueue_webhook_deliveries(${orderRow.org_id}, ${orderRow.event_id},
-      'order.refunded', ${tx.json(body)})`;
+    const { body, releasedTypeIds } = await writeRefund(tx, input.orderId, tickets, requested);
     // The released units go to each type's Waitlist before public sale (a Release).
-    for (const [ticketTypeId] of released) {
+    for (const ticketTypeId of releasedTypeIds) {
       await tx`SELECT promote_from_waitlist(${ticketTypeId})`;
     }
     const json = JSON.stringify(body);
