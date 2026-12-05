@@ -47,11 +47,11 @@ A **Team Membership** role, and a Member holding it, who manages the Team's **Su
 _Avoid_: Manager, team admin, team owner
 
 **Team Member**:
-A **Team Membership** role, and a Member holding it, with **Staff** access limited to the **Events** they **Cover**.
+A **Team Membership** role, and a Member holding it, with ordinary **Staff** access. For Staff it is limited to the **Events** they **Cover**; an **Owner** holding it keeps full access.
 _Avoid_: Member (unqualified)
 
 **Cover**:
-A Member covers an **Event** that has no **Team**, or whose Team is in the **Subtree** of any Team they belong to.
+**Owners** and **Unscoped Staff** cover every **Event**. Other Members cover Events that have no **Team**, and Events whose Team is in the **Subtree** of any Team they belong to.
 _Avoid_: Can see, owns, has access
 
 **Event Scope**:
@@ -59,7 +59,7 @@ The **Events** a **Member** **Covers** and the Events they **Lead**, taken toget
 _Avoid_: Permissions, visibility, access list
 
 **Leads (an Event)**:
-A Member leads an **Event** whose **Team** is in the **Subtree** of a Team where they are **Lead**. Nobody leads an Event that has no Team.
+A Member leads an **Event** whose **Team** is in the **Subtree** of a Team where they are **Lead**. Only **Owners** lead an Event that has no Team.
 _Avoid_: Manages, is responsible for
 
 **Attendee**:
@@ -91,13 +91,21 @@ The units of a **Ticket Type** claimed by **Order Items** of pending **Orders** 
 _Avoid_: Reservation, lock, cart
 
 **Refund**:
-Money returned for specific paid **Tickets** of one **Order**, which makes them **Void**.
+Voiding specific paid **Tickets** of one **Order** and recording their locked-in price as one refund **Ledger Entry**, which may be 0 cents.
 _Avoid_: Chargeback, reversal
+
+**Ledger**:
+An **Organization**'s append-only history of payments and refunds, with a summary (gross, refunded, net) over every entry the caller may read.
+_Avoid_: Transactions, balance sheet
+
+**Ledger Entry**:
+One `payment` or `refund` record for an **Order**, in integer cents. It is never changed or deleted. A free Order gets no payment entry; a 0-cent refund still gets an entry.
+_Avoid_: Transaction, charge
 
 ## Inventory
 
 **Release**:
-Units of a **Ticket Type** freed when a pending **Order** is cancelled or expires, or a **Ticket** is refunded. Released units go to the **Waitlist** before they go back on sale.
+Units of a **Ticket Type** made available when a pending **Order** is cancelled or expires, a **Ticket** is refunded, or `quantity` is raised. While the **Event** is published and hasn't started, released units go to the **Waitlist** before they go back on sale. Event cancellation promotes nobody.
 _Avoid_: Restock, free up
 
 **Waitlist**:
@@ -105,7 +113,7 @@ The first-come, first-served line of users waiting for a sold-out **Ticket Type*
 _Avoid_: Queue, backlog
 
 **Promotion**:
-A **Release** giving the first person on the **Waitlist** a pending **Order** for one **Ticket**, and removing them from the line.
+A **Release** giving the first person on the **Waitlist** an **Order** for one **Ticket** at the current price, and removing them from the line. The Order is pending with a fresh **Hold**, or paid at once if the Ticket is free.
 _Avoid_: Waitlist fulfilment, auto-buy
 
 ## Tickets
@@ -137,7 +145,7 @@ A **Webhook** registered by an **Owner**, which receives activity for every **Ev
 _Avoid_: Owner webhook, global webhook
 
 **Lead Webhook**:
-A **Webhook** registered by a **Lead** who isn't an **Owner**. It belongs to that Lead and receives activity only for **Events** they **Lead** when it happens.
+A **Webhook** registered by a **Lead** who isn't an **Owner**. It belongs to that Lead and receives activity only for **Events** in the current **Subtrees** of their lead **Team Memberships** when it happens, even if they later become an Owner.
 _Avoid_: Team webhook, scoped webhook
 
 **Delivery**:
@@ -145,5 +153,5 @@ One notification of one occurrence to one **Webhook**. It carries the occurrence
 _Avoid_: Message, event (overloaded)
 
 **Delivery Attempt**:
-One HTTP request made for a **Delivery**. A Delivery has at most five.
+One recorded try of a **Delivery**, with the response status, or none if the request failed or the address was blocked. A Delivery has at most five, and a crash can make one be sent twice.
 _Avoid_: Retry, try
