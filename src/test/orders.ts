@@ -80,5 +80,7 @@ export async function onSale(...ticketTypes: object[]) {
   const published = await eventAction(orgId, eventId, "publish", owner.token);
   if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
   const buyer = await registeredUser("Buyer");
-  return { owner, orgId, eventId, ticketTypeIds, buyer };
+  const [ticketTypeId] = ticketTypeIds;
+  if (!ticketTypeId) throw new Error("no ticket type");
+  return { owner, orgId, eventId, ticketTypeId, ticketTypeIds, buyer };
 }

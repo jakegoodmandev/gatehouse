@@ -96,12 +96,14 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
   return db().begin(async (tx): Promise<CreateOrderResult> => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(
       ${`${input.buyer.id}:${ENDPOINT}:${input.idempotencyKey}`}, 0))`;
-    const [stored] = await tx<{ request_hash: string; status_code: number; response: unknown }[]>`
+    const [stored] = await tx<
+      { request_hash: string; status_code: number; response: OrderResponse }[]
+    >`
       SELECT request_hash, status_code, response FROM idempotency_keys
       WHERE user_id = ${input.buyer.id} AND endpoint = ${ENDPOINT}
         AND key = ${input.idempotencyKey}`;
     if (stored?.request_hash === hash) {
-      return { ok: true, status: stored.status_code, body: stored.response as OrderResponse };
+      return { ok: true, status: stored.status_code, body: stored.response };
     }
 
     const [event] = await tx<{ status: string; started: boolean }[]>`
