@@ -40,6 +40,17 @@ export async function readJson<Schema extends z.ZodType>(
   } catch {
     throw new ApiError("validation_error", "Request body must be valid JSON.");
   }
+  return validateBody(schema, raw);
+}
+
+/**
+ * Validates an already-parsed body, as `readJson` does: failures become 400
+ * `validation_error`. For routes that judge some fields (404, 403) before the rest.
+ */
+export function validateBody<Schema extends z.ZodType>(
+  schema: Schema,
+  raw: unknown,
+): z.output<Schema> {
   const result = schema.safeParse(raw);
   if (!result.success) {
     const issue = result.error.issues[0];

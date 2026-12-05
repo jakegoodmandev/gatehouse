@@ -18,6 +18,7 @@ export type Event = {
   starts_at: string;
   ends_at: string;
   status: EventStatus;
+  team_id: string | null;
   cover_url: string | null;
   created_at: string;
 };
@@ -33,6 +34,7 @@ type EventRow = {
   starts_at: Date;
   ends_at: Date;
   status: EventStatus;
+  team_id: string | null;
   created_at: Date;
 };
 
@@ -47,6 +49,7 @@ const EVENT_COLUMNS = [
   "starts_at",
   "ends_at",
   "status",
+  "team_id",
   "created_at",
 ] as const;
 
@@ -62,6 +65,7 @@ function toEvent(row: EventRow): Event {
     starts_at: row.starts_at.toISOString(),
     ends_at: row.ends_at.toISOString(),
     status: row.status,
+    team_id: row.team_id,
     cover_url: null,
     created_at: row.created_at.toISOString(),
   };
@@ -87,11 +91,26 @@ function resolveSchedule(
   return { ok: true, schedule: { ...schedule, starts_at: starts.utc, ends_at: ends.utc } };
 }
 
-export type CreateEventInput = Schedule & { title: string; description: string };
+export type CreateEventInput = Schedule & {
+  title: string;
+  description: string;
+  team_id: string | null;
+};
 
-export type CreateEventResult = { ok: true; event: Event } | { ok: false; code: ScheduleFailure };
+export type CreateEventResult =
+  { ok: true; event: Event } | { ok: false; code: ScheduleFailure | "team_not_found" };
 
-/** Creates a draft Event in an Organization. */
+const FOREIGN_KEY_VIOLATION = "23503";
+
+/** True for the events team foreign key failing: the team was deleted meanwhile. */
+function isMissingTeam(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === FOREIGN_KEY_VIOLATION;
+}
+
+/**
+ * Creates a draft Event in an Organization. A team deleted while the event is being created
+ * on it trips the foreign key and is `team_not_found`, as if it had never existed.
+ */
 export async function createEvent(
   orgId: string,
   input: CreateEventInput,
@@ -100,14 +119,19 @@ export async function createEvent(
   if (!resolved.ok) return resolved;
   const s = resolved.schedule;
   const sql = db();
-  const [row] = await sql<EventRow[]>`
-    INSERT INTO events (org_id, title, description, timezone,
-      starts_at_local, ends_at_local, starts_at, ends_at)
-    VALUES (${orgId}, ${input.title}, ${input.description}, ${s.timezone},
-      ${s.starts_at_local}, ${s.ends_at_local}, ${s.starts_at}, ${s.ends_at})
-    RETURNING ${sql(EVENT_COLUMNS)}`;
-  if (!row) throw new Error("event insert returned no row");
-  return { ok: true, event: toEvent(row) };
+  try {
+    const [row] = await sql<EventRow[]>`
+      INSERT INTO events (org_id, title, description, timezone,
+        starts_at_local, ends_at_local, starts_at, ends_at, team_id)
+      VALUES (${orgId}, ${input.title}, ${input.description}, ${s.timezone},
+        ${s.starts_at_local}, ${s.ends_at_local}, ${s.starts_at}, ${s.ends_at}, ${input.team_id})
+      RETURNING ${sql(EVENT_COLUMNS)}`;
+    if (!row) throw new Error("event insert returned no row");
+    return { ok: true, event: toEvent(row) };
+  } catch (error) {
+    if (isMissingTeam(error)) return { ok: false, code: "team_not_found" };
+    throw error;
+  }
 }
 
 /** A page of an Organization's Events in every status within the scope, oldest first. */

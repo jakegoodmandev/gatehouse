@@ -40,3 +40,8 @@ export function coveredEventsCondition(
   // `team_id` arrives with Teams (#25), the only source of a scope that isn't "all".
   return sql`AND (${teamId} IS NULL OR ${teamId} = ANY(${[...scope.covered]}::uuid[]))`;
 }
+
+/** True when the scope Covers events of this team (every scope Covers events with no team). */
+export function coversTeam(scope: EventScope, teamId: string | null): boolean {
+  return teamId === null || scope.covered === "all" || scope.covered.includes(teamId);
+}

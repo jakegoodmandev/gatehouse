@@ -11,10 +11,12 @@ import {
   updateEvent,
 } from "../lib/events/events.ts";
 import { listTicketTypes } from "../lib/events/ticket-types.ts";
-import { readJson } from "../lib/http/body.ts";
+import { coversTeam } from "../lib/events/scope.ts";
+import { readJson, validateBody } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
 import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
+import { getTeam } from "../lib/teams/teams.ts";
 import {
   descriptionSchema,
   localTimeSchema,
@@ -29,6 +31,24 @@ import {
  */
 export const orgEventRoutes = new Hono<MemberEnv>();
 
+const looseBody = z.looseObject({});
+
+const teamNotFound = () => new ApiError("not_found", "Team not found.");
+
+/**
+ * A `team_id` from a body: null, or the id of a team of this org. A string that names no
+ * team of this org (a non-UUID included) is 404; any other value is 400.
+ */
+async function teamField(c: Context<MemberEnv>, value: unknown): Promise<string | null> {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw new ApiError("validation_error", "team_id must be a team id or null.");
+  }
+  const teamId = parseId(value);
+  if (!teamId || !(await getTeam(c.var.orgId, teamId))) throw teamNotFound();
+  return teamId;
+}
+
 const createEventBody = z.object({
   title: titleSchema,
   description: descriptionSchema.default(""),
@@ -38,9 +58,16 @@ const createEventBody = z.object({
 });
 
 orgEventRoutes.post("/orgs/:orgId/events", async (c) => {
-  const body = await readJson(c.req.raw, createEventBody);
-  const result = await createEvent(c.var.orgId, body);
-  if (!result.ok) throw scheduleError(result.code);
+  const raw = await readJson(c.req.raw, looseBody);
+  // team_id is judged first: an unknown team is 404 and one the caller doesn't Cover is
+  // 403, both before the other fields' 400.
+  const teamId = await teamField(c, raw.team_id ?? null);
+  if (teamId !== null && !coversTeam(c.var.eventScope, teamId)) {
+    throw new ApiError("forbidden", "You can only create events for teams you cover.");
+  }
+  const body = validateBody(createEventBody, raw);
+  const result = await createEvent(c.var.orgId, { ...body, team_id: teamId });
+  if (!result.ok) throw eventError(result.code);
   return c.json({ event: result.event }, 201);
 });
 
@@ -108,6 +135,11 @@ orgEventRoutes.post("/orgs/:orgId/events/:eventId/cancel", async (c) => {
   }
   return c.json({ event: result.event });
 });
+
+/** The ApiError for a create or update failure. */
+function eventError(code: ScheduleFailure | "team_not_found"): ApiError {
+  return code === "team_not_found" ? teamNotFound() : scheduleError(code);
+}
 
 function scheduleError(code: ScheduleFailure): ApiError {
   return code === "invalid_local_time"
