@@ -89,3 +89,22 @@ export function mayMoveEvent(scope: EventScope, from: string | null, to: string 
   if (from === to || scope.led === "all") return true;
   return from !== null && to !== null && leadsTeam(scope, from) && leadsTeam(scope, to);
 }
+
+/** True when the scope Leads somewhere: it may refund and read the ledger at all. */
+export const leadsAnywhere = (scope: EventScope): boolean =>
+  scope.led === "all" || scope.led.length > 0;
+
+/**
+ * `AND <the event is Led>` for a query over events, or nothing when the scope leads
+ * everything. Events with no team are Led only by a scope that leads everything (an Owner).
+ */
+export function ledEventsCondition(
+  sql: Sql | TransactionSql,
+  scope: EventScope,
+  eventsAlias?: string,
+): PendingQuery<Row[]> {
+  if (scope.led === "all") return sql``;
+  if (scope.led.length === 0) return sql`AND FALSE`;
+  const teamId = sql(eventsAlias ? `${eventsAlias}.team_id` : "team_id");
+  return sql`AND ${teamId} = ANY(${[...scope.led]}::uuid[])`;
+}

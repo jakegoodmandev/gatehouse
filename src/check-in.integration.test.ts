@@ -14,6 +14,7 @@ import {
 } from "./test/orders.ts";
 import { addMember, orgWithOwner } from "./test/orgs.ts";
 import { canDeliver, startReceiver } from "./test/receiver.ts";
+import { refund } from "./test/refunds.ts";
 import { createWebhook } from "./test/webhooks.ts";
 
 const ticketBody = z.object({ ticket: orderBody.shape.tickets.element });
@@ -33,6 +34,9 @@ async function paidTickets(quantity = 1, overrides: object = {}) {
   if (paid.status !== 200) throw new Error(`pay failed: ${paid.status}`);
   return { ...sale, orderId, tickets: orderBody.parse(paid.body).tickets };
 }
+
+const errorBody = z.object({ error: z.object({ code: z.string() }) });
+const errorCode = (body: unknown) => errorBody.safeParse(body).data?.error.code;
 
 function first<T>(items: readonly T[]): T {
   const [item] = items;
@@ -147,8 +151,67 @@ describe("check-in", () => {
     expect(orderBody.parse(order.body).tickets[0]?.status).toBe("valid");
   });
 
-  // 409 `ticket_void` is tested with refunds (#11) and event cancellation (#14), which are
-  // the only ways to void a Ticket and aren't on this branch.
+  it("gives 409 ticket_void for a refunded ticket", async () => {
+    const sale = await paidTickets(2);
+    const [refunded, kept] = sale.tickets;
+    if (!refunded || !kept) throw new Error("expected two tickets");
+    const refundResponse = await refund(sale.orgId, sale.orderId, sale.owner.token, {
+      ticket_ids: [refunded.id],
+    });
+    expect(refundResponse.status).toBe(201);
+
+    const response = await checkIn(sale.orgId, sale.eventId, sale.owner.token, {
+      code: refunded.code,
+    });
+    const other = await checkIn(sale.orgId, sale.eventId, sale.owner.token, { code: kept.code });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "ticket_void" } });
+    expect(other.status).toBe(200);
+  });
+
+  it("makes a checked-in ticket unrefundable with 409 ticket_checked_in", async () => {
+    const sale = await paidTickets(2);
+    const [checkedIn, other] = sale.tickets;
+    if (!checkedIn || !other) throw new Error("expected two tickets");
+    const scan = await checkIn(sale.orgId, sale.eventId, sale.owner.token, {
+      code: checkedIn.code,
+    });
+    expect(scan.status).toBe(200);
+
+    const response = await refund(sale.orgId, sale.orderId, sale.owner.token, {
+      ticket_ids: [other.id, checkedIn.id],
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "ticket_checked_in" } });
+    const order = orderBody.parse((await getOrder(sale.orderId, sale.buyer.token)).body);
+    expect(order.order.status).toBe("paid");
+    expect(order.tickets.find((t) => t.id === other.id)?.status).toBe("valid");
+  });
+
+  it("lets exactly one of a concurrent refund and check-in of one ticket win", async () => {
+    const sale = await paidTickets();
+    const ticket = first(sale.tickets);
+
+    const [refundResponse, scan] = await Promise.all([
+      refund(sale.orgId, sale.orderId, sale.owner.token, { ticket_ids: [ticket.id] }),
+      checkIn(sale.orgId, sale.eventId, sale.owner.token, { code: ticket.code }),
+    ]);
+
+    const order = orderBody.parse((await getOrder(sale.orderId, sale.buyer.token)).body);
+    const outcome = [
+      scan.status,
+      errorCode(scan.body) ?? null,
+      refundResponse.status,
+      errorCode(refundResponse.body) ?? null,
+      order.tickets[0]?.status,
+    ];
+    expect([
+      [200, null, 409, "ticket_checked_in", "checked_in"],
+      [409, "ticket_void", 201, null, "void"],
+    ]).toContainEqual(outcome);
+  });
 
   it("lets staff check in", async () => {
     const sale = await paidTickets();
