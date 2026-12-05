@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
+import { eventAction } from "./test/events.ts";
 import { api } from "./test/http.ts";
-import { onSale, orderBody, remainingOf } from "./test/orders.ts";
-import { authed } from "./test/orgs.ts";
+import { createOrder, oneLine, onSale, orderBody, remainingOf } from "./test/orders.ts";
+import { addMember, authed, orgWithOwner } from "./test/orgs.ts";
 
 const importBody = z.object({
   imported: z.number(),
@@ -45,6 +47,8 @@ describe("attendee CSV import", () => {
     expect(importBody.parse(response.body)).toEqual({ imported: 2, errors: [] });
     const items = await attendees(sale.orgId, sale.eventId, sale.owner.token);
     expect(items).toHaveLength(2);
+    // One import's Tickets share a `created_at`, so the list orders them by id.
+    items.sort((a, b) => (a.holder_name < b.holder_name ? -1 : 1));
     expect(items[0]).toMatchObject({
       order_id: null,
       ticket_type_id: sale.ticketTypeId,
@@ -57,5 +61,160 @@ describe("attendee CSV import", () => {
     expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(8);
     const mine = await api("/api/me/tickets", authed(holder.token));
     expect(mine.body).toMatchObject({ items: [{ holder_name: "Ada Lovelace", price_cents: 0 }] });
+  });
+
+  it("skips invalid rows, reports them by data row from 1, and imports the rest", async () => {
+    const sale = await onSale({ name: "General", quantity: 10 });
+    const csv = [
+      "email,name,ticket_type",
+      "ok1@example.com,One,General",
+      "not-an-email,Two,General",
+      "ok3@example.com,,General",
+      "ok4@example.com,Four,Balcony",
+      "",
+      '"ok5@example.com","Five, Esq.",General',
+      "ok6@example.com,Six",
+    ].join("\n");
+
+    const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
+
+    expect(response.status).toBe(200);
+    const body = importBody.parse(response.body);
+    expect(body.imported).toBe(2);
+    expect(body.errors.map((e) => e.row)).toEqual([2, 3, 4, 6]);
+    expect(body.errors.every((e) => e.reason.length > 0)).toBe(true);
+    const items = await attendees(sale.orgId, sale.eventId, sale.owner.token);
+    expect(items.map((t) => t.holder_name).toSorted()).toEqual(["Five, Esq.", "One"]);
+  });
+
+  it("matches ticket type names of this event, one claim per type", async () => {
+    const sale = await onSale({ name: "General", quantity: 5 }, { name: "VIP", quantity: 5 });
+    const csv = "email,name,ticket_type\na@x.com,A,VIP\nb@x.com,B,General\nc@x.com,C,VIP\n";
+
+    const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
+
+    expect(importBody.parse(response.body)).toEqual({ imported: 3, errors: [] });
+    const [general, vip] = sale.ticketTypeIds;
+    expect(await remainingOf(sale.eventId, general ?? "")).toBe(4);
+    expect(await remainingOf(sale.eventId, vip ?? "")).toBe(3);
+  });
+
+  it("rejects the whole import with 409 sold_out when valid rows exceed remaining", async () => {
+    const sale = await onSale({ name: "General", quantity: 2 });
+    const csv = "email,name,ticket_type\na@x.com,A,General\nbad,B,General\nc@x.com,C,General\nd@x.com,D,General\n";
+
+    const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, csv);
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "sold_out" } });
+    expect(await attendees(sale.orgId, sale.eventId, sale.owner.token)).toEqual([]);
+    expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(2);
+  });
+
+  it("counts held units against remaining", async () => {
+    const sale = await onSale({ name: "General", quantity: 3, price_cents: 1000 });
+    const held = await createOrder(sale.eventId, sale.buyer.token, oneLine(sale.ticketTypeId, 2));
+    expect(held.status).toBe(201);
+    const twoRows = "email,name,ticket_type\na@x.com,A,General\nb@x.com,B,General\n";
+
+    const response = await importCsv(sale.orgId, sale.eventId, sale.owner.token, twoRows);
+
+    expect(response.status).toBe(409);
+    const oneRow = await importCsv(
+      sale.orgId,
+      sale.eventId,
+      sale.owner.token,
+      "email,name,ticket_type\na@x.com,A,General\n",
+    );
+    expect(importBody.parse(oneRow.body).imported).toBe(1);
+    expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(0);
+  });
+
+  it("never oversells when imports run concurrently", async () => {
+    const sale = await onSale({ name: "General", quantity: 5 });
+    const csv = "email,name,ticket_type\na@x.com,A,General\nb@x.com,B,General\n";
+
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, () => importCsv(sale.orgId, sale.eventId, sale.owner.token, csv)),
+    );
+
+    expect(responses.filter((r) => r.status === 200)).toHaveLength(2);
+    expect(responses.filter((r) => r.status === 409)).toHaveLength(4);
+    expect(await attendees(sale.orgId, sale.eventId, sale.owner.token)).toHaveLength(4);
+    expect(await remainingOf(sale.eventId, sale.ticketTypeId)).toBe(1);
+  });
+
+  it("returns 413 for a file over 1,048,576 bytes or more than 1,000 rows", async () => {
+    const sale = await onSale({ name: "General", quantity: 2000 });
+    const header = "email,name,ticket_type\n";
+    const row = (i: number) => `a${i}@x.com,A,General\n`;
+    const rows = (n: number) => header + Array.from({ length: n }, (_, i) => row(i)).join("");
+    const padded = header + row(0) + "x".repeat(1_048_576);
+
+    const tooMany = await importCsv(sale.orgId, sale.eventId, sale.owner.token, rows(1001));
+    const tooBig = await importCsv(sale.orgId, sale.eventId, sale.owner.token, padded);
+    const atLimit = await importCsv(sale.orgId, sale.eventId, sale.owner.token, rows(1000));
+
+    expect(tooMany.status).toBe(413);
+    expect(tooMany.body).toMatchObject({ error: { code: "payload_too_large" } });
+    expect(tooBig.status).toBe(413);
+    expect(tooBig.body).toMatchObject({ error: { code: "payload_too_large" } });
+    expect(atLimit.status).toBe(200);
+    expect(importBody.parse(atLimit.body).imported).toBe(1000);
+  });
+
+  it("rejects a missing file, a bad header or non-UTF-8 bytes with 400", async () => {
+    const sale = await onSale({ name: "General" });
+    const path = `/api/orgs/${sale.orgId}/events/${sale.eventId}/attendees/import`;
+    const noFile = await api(path, {
+      method: "POST",
+      headers: { authorization: `Bearer ${sale.owner.token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    const badHeader = await importCsv(sale.orgId, sale.eventId, sale.owner.token, "a,b,c\n1,2,3\n");
+    const latin1 = await importCsv(
+      sale.orgId,
+      sale.eventId,
+      sale.owner.token,
+      new Uint8Array([...Buffer.from("email,name,ticket_type\na@x.com,Ren"), 0xe9, 0x0a]),
+    );
+
+    for (const response of [noFile, badHeader, latin1]) {
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ error: { code: "validation_error" } });
+    }
+  });
+
+  it("returns 409 event_cancelled for a cancelled event", async () => {
+    const sale = await onSale({ name: "General" });
+    await eventAction(sale.orgId, sale.eventId, "cancel", sale.owner.token);
+
+    const response = await importCsv(
+      sale.orgId,
+      sale.eventId,
+      sale.owner.token,
+      "email,name,ticket_type\na@x.com,A,General\n",
+    );
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: { code: "event_cancelled" } });
+  });
+
+  it("lets staff import, and gives non-members and unknown events 404", async () => {
+    const sale = await onSale({ name: "General" });
+    const staff = await registeredUser("Staff");
+    await addMember(sale.orgId, sale.owner.token, { email: staff.email, role: "staff" });
+    const csv = "email,name,ticket_type\na@x.com,A,General\n";
+
+    const byStaff = await importCsv(sale.orgId, sale.eventId, staff.token, csv);
+    const byOutsider = await importCsv(sale.orgId, sale.eventId, sale.buyer.token, csv);
+    const unknownEvent = await importCsv(sale.orgId, randomUUID(), sale.owner.token, csv);
+    const other = await orgWithOwner();
+    const crossTenant = await importCsv(other.orgId, sale.eventId, other.owner.token, csv);
+
+    expect(byStaff.status).toBe(200);
+    expect(byOutsider.status).toBe(404);
+    expect(unknownEvent.status).toBe(404);
+    expect(crossTenant.status).toBe(404);
   });
 });
