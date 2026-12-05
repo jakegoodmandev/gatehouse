@@ -64,6 +64,10 @@ The five default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Orchestration
+
+The `main` session orchestrates; one implementer session per ticket runs `/work-ticket <issue>` in its own worktree. See `docs/agents/orchestration.md`.
+
 ### Testing seam
 
-One seam: the HTTP API on `localhost:8080`, tested against `docker compose`, the same way the hidden suite tests it. Unit tests only for pure helpers (timezone handling, pagination cursors, CSV escaping).
+One seam: the HTTP API at `GATEHOUSE_URL` (default `http://localhost:8080`), tested against `docker compose`, the same way the hidden suite tests it. Unit tests only for pure helpers (timezone handling, pagination cursors, CSV escaping).
