@@ -1,6 +1,5 @@
-import type { Role } from "../orgs/orgs.ts";
 import { db } from "../../db/client.ts";
-import { coveredEventsCondition, resolveEventScope } from "../events/scope.ts";
+import { coversTeam, resolveEventScope } from "../events/scope.ts";
 
 /**
  * How the caller relates to an Order, for the order routes outside `/orgs` (ADR 0003):
@@ -13,17 +12,19 @@ export type OrderAccess = "buyer" | "member" | null;
 
 export async function orderAccess(userId: string, orderId: string): Promise<OrderAccess> {
   const sql = db();
-  const [row] = await sql<{ user_id: string; event_id: string; role: Role | null }[]>`
-    SELECT o.user_id, o.event_id, m.role
+  const [row] = await sql<
+    { user_id: string; org_id: string; team_id: string | null; is_member: boolean }[]
+  >`
+    SELECT o.user_id, e.org_id, e.team_id,
+      EXISTS (SELECT 1 FROM org_members m
+        WHERE m.org_id = e.org_id AND m.user_id = ${userId}) AS is_member
     FROM orders o
     JOIN events e ON e.id = o.event_id
-    LEFT JOIN org_members m ON m.org_id = e.org_id AND m.user_id = ${userId}
     WHERE o.id = ${orderId}`;
   if (!row) return null;
   if (row.user_id === userId) return "buyer";
-  if (!row.role) return null;
-  const [covered] = await sql`
-    SELECT 1 FROM events
-    WHERE id = ${row.event_id} ${coveredEventsCondition(sql, resolveEventScope(row.role))}`;
-  return covered ? "member" : null;
+  if (!row.is_member) return null;
+  // Scope is resolved from the order's org, the only org these routes know.
+  const scope = await resolveEventScope(row.org_id, userId);
+  return coversTeam(scope, row.team_id) ? "member" : null;
 }
