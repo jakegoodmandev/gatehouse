@@ -47,3 +47,23 @@ Style baseline: the author's fillthemat repo (Bun, TypeScript, Postgres, Zod, Vi
 - Commit and push often: the speed score uses the final commit time, and the 7:00 PM ET cutoff is hard.
 - Every judgment call the spec doesn't cover goes in `DECISIONS.md`, one bullet each.
 - Harness files (this file, `.claude/`, skills) are listed in `HARNESS.md`.
+
+## Agent skills
+
+Matt Pocock's skills are vendored in `.claude/skills/`.
+
+### Issue tracker
+
+GitHub Issues on `jakegoodmandev/gatehouse` via `gh`, with native blocked-by links and sub-issues. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Testing seam
+
+One seam: the HTTP API on `localhost:8080`, tested against `docker compose`, the same way the hidden suite tests it. Unit tests only for pure helpers (timezone handling, pagination cursors, CSV escaping).
