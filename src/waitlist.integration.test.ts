@@ -351,12 +351,16 @@ describe("promotion", () => {
     const ticketTypeId = await createdTicketTypeId(orgId, eventId, owner.token, { quantity: 1 });
     expect((await eventAction(orgId, eventId, "publish", owner.token)).status).toBe(200);
     const buyer = await registeredUser("Buyer");
-    const held = await createdOrderId(eventId, buyer.token, oneLine(ticketTypeId));
+    // Paid rather than held, so the release doesn't depend on ORDER_HOLD_SECONDS.
+    const paid = await paidOrder(eventId, buyer.token, oneLine(ticketTypeId));
     const [first] = await waitingUsers(eventId, ticketTypeId, 1);
     if (!first) throw new Error("expected a user");
 
     await Bun.sleep(5000);
-    expect((await cancelOrder(held, buyer.token)).status).toBe(200);
+    const refunded = await refund(orgId, paid.order.id, owner.token, {
+      ticket_ids: idsOf(paid.tickets),
+    });
+    expect(refunded.status).toBe(201);
 
     expect(await myOrders(first.token)).toHaveLength(0);
     expect(await positionOf(eventId, ticketTypeId, first.token)).toBe(1);
