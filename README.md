@@ -30,6 +30,18 @@ Data persists across `docker compose restart`. `docker compose down -v` wipes th
 | `ORDER_HOLD_SECONDS` | `600` | How long a pending Order holds inventory |
 | `WEBHOOK_RETRY_BASE_SECONDS` | `2` | Base delay for webhook retry backoff |
 | `WEBHOOK_ALLOWED_HOSTS` | (empty) | Hostnames exempt from the private-address block |
+| `GATEHOUSE_DB_PORT` | `5432` | Host port for Postgres, only with `bun run start:dev` |
+
+### Connecting a database client
+
+Postgres is not published to the host by default, so `docker compose up` works even where port 5432 is taken. To open it on `127.0.0.1` for a client (TablePlus, DBeaver, the VS Code PostgreSQL extension):
+
+```sh
+bun run start:dev   # same stack, plus Postgres on 127.0.0.1:${GATEHOUSE_DB_PORT:-5432}
+bun run db:url      # postgresql://gatehouse:<generated password>@127.0.0.1:5432/gatehouse?sslmode=disable
+```
+
+Paste the URL into the client's connection-string field, or copy its parts: user and database are both `gatehouse`, SSL off. The password changes after `bun run reset`. Without a GUI, `docker compose exec db psql -U gatehouse -d gatehouse` needs no password.
 
 ## Architecture
 

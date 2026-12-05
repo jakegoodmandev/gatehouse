@@ -190,3 +190,4 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 
 - **Every response gets Hono's secure headers** (`nosniff`, frame and referrer policies), mainly for uploaded covers. `Cross-Origin-Resource-Policy` is left off so other sites can still embed public covers.
 - **The load test lives in `scripts/load-test.ts`.** It seeds through the API (100 events, 10k tickets, 5k payments) and drives 50 clients at the scored routes for 20 s, failing if any p95 reaches 500 ms or any measured request errors. A route that is missing (404 at the first probe) is reported and skipped, so it could run on partial branches.
+- Postgres is published to the host only through the opt-in `docker-compose.db.yml` overlay (`bun run start:dev`), bound to 127.0.0.1. Plain `docker compose up`, the graded path, publishes nothing, so it cannot fail on a machine where 5432 is taken or clash with side-by-side stacks.

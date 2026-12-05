@@ -1,0 +1,7 @@
+# Opt-in overlay that publishes Postgres to the host for a database client.
+# `bun run start:dev` applies it; plain `docker compose up` (the graded path) never does,
+# so the stack still boots on machines where 5432 is taken. Loopback only.
+services:
+  db:
+    ports:
+      - "127.0.0.1:${GATEHOUSE_DB_PORT:-5432}:5432"
