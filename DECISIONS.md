@@ -36,7 +36,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Ticket type reads release overdue holds first.** Event detail (public and org) runs `expire_overdue_orders` when the event has an overdue pending order, so `remaining` never counts an expired Hold. With nothing overdue, reads take no locks.
 - **Order bodies take 1 to 100 lines**, each with an integer `quantity` from 1 to 1,000,000; anything over `max_per_order` (at most 1000) is `max_per_order_exceeded`. Lines for the same ticket type become one Order Item, in order of first appearance.
 - **Order objects are `{id, user_id, event_id, status, total_cents, expires_at, card_last4, items: [{ticket_type_id, quantity, unit_price_cents}], created_at}`.** A $0 order also gets `expires_at` (creation + hold), though it never expires.
-- **Ticket objects are `{id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, status, price_cents, created_at}`.** Codes are 144 random bits, base64url (24 characters).
+- **Ticket objects are `{id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, status, checked_in_at, price_cents, created_at}`.** `checked_in_at` is `null` until check-in and stays set if the Ticket is later voided. Codes are 144 random bits, base64url (24 characters).
 - **Order creation locks all of the event's ticket types**, in id order, before expiring overdue orders and claiming (ADR 0001). That serializes concurrent orders for one event across its ticket types, which is cheap and makes deadlocks impossible.
 - **Expiring overdue orders skips ones another transaction has locked** (`SKIP LOCKED`). Waiting could deadlock with a payment, which locks its order before the ticket types. The cost is a rare false `sold_out` while an overdue order is being paid (that payment fails, and the next claim releases it). Quantity edits release overdue holds first too, so `quantity_below_sold` counts only real Holds.
 - **Free orders fire `order.paid`**, including free orders created by Promotion.
@@ -57,6 +57,9 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Complimentary Tickets** (from CSV import) count as sold and appear in the attendee list, the export and the holder's `/me/tickets`. They can't be refunded. Event cancellation makes them void with no ledger entry.
 - **Ticket codes** appear in every ticket object returned to an authorized caller: the buyer, the holder, and the event org's owners and staff (orders, attendee list, `/me/tickets`, check-in). They are never sent in webhooks, never logged, and not in the CSV export, whose columns the spec fixes.
 - **Holder name** is stored on the ticket: the buyer's name at purchase time, or the name from the CSV row.
+- **Check-in returns `{ticket}`** and is one conditional update (`valid → checked_in`), so concurrent scans of a code give exactly one 200. A code that names no Ticket of this Event is 404, even if it belongs to another event of the org. The event is found (404) before the body is read (400). Checking in works on any event status; a cancelled event's Tickets are void, so they give `ticket_void`.
+- **`ticket.checked_in` data is `{ticket}`** without `code`. Rejected scans fire nothing.
+- **The attendee list** is `{items, next_cursor}` of ticket objects in every status, oldest first by `(created_at, id)`, with the usual `limit` and `cursor`. An empty `q` means no filter. `q` matches name or email as a literal substring (`%`, `_` and `\` escaped) with `ILIKE`, filtered over the event's tickets through the `(event_id, created_at, id)` index; no trigram index, since one event has at most tens of thousands of tickets.
 
 ## Auth
 

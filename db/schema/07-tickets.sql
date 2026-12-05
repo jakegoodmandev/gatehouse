@@ -11,11 +11,13 @@ CREATE TABLE IF NOT EXISTS tickets (
   code text NOT NULL UNIQUE,
   price_cents integer NOT NULL CHECK (price_cents >= 0),
   status text NOT NULL DEFAULT 'valid' CHECK (status IN ('valid', 'checked_in', 'void')),
-  -- Set once by check-in. Kept when a checked-in Ticket is later voided.
-  checked_in_at timestamptz CHECK (status <> 'checked_in' OR checked_in_at IS NOT NULL),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Set once by check-in. Kept when a checked-in Ticket is later voided.
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS checked_in_at timestamptz
+  CHECK (status <> 'checked_in' OR checked_in_at IS NOT NULL);
 
 CREATE INDEX IF NOT EXISTS tickets_order_idx ON tickets (order_id, created_at, id);
 CREATE INDEX IF NOT EXISTS tickets_holder_page_idx ON tickets (holder_email, created_at, id);
