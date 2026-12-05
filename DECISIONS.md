@@ -44,6 +44,15 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Emails are stored lowercase everywhere**: users, ticket holders, CSV imports and member lookups.
 
 - **Opaque bearer tokens**: 256 random bits, stored as a SHA-256 hash with an expiry. No JWTs, because logout has to revoke a token, which needs a database lookup anyway.
+- **Logout revokes only the token it was called with.** The user's other tokens stay valid.
+- **Passwords are hashed with argon2id at 19 MiB and 2 passes** (OWASP's minimum), so many concurrent registrations fit in the container's memory.
+- **Password length counts Unicode code points**, so an emoji is one character.
+- **`user` objects are `{id, email, name, created_at}`.** Names are trimmed and must be 1 to 200 characters (code points); emails are trimmed, lowercased and at most 254 characters.
+- **Login validates only that `email` and `password` are strings** (400 otherwise). A malformed email or out-of-range password is just a failed login (401) and counts towards the rate limit, except an email over 254 characters, which no user can have: it gets 401 without being recorded.
+- **The `Bearer` scheme is matched case-insensitively** (RFC 9110).
+- **The login rate limit is a sliding 60-second window per lowercase email, for known and unknown emails alike.** We read "more than 10 failed logins" as "the attempt after the 10th failure": failures 1 to 10 get 401, and from then on every attempt gets 429, the right password included, until the oldest of those failures is 60 seconds old. Rate-limited attempts and successful logins don't count, and a success doesn't clear earlier failures. Each attempt claims a pending slot in a short transaction under a per-email advisory lock, and the password check runs outside it, so no pooled connection is held while hashing. Pending slots count towards the cap, so concurrent attempts can't exceed 10 failures. A success deletes its slot and a failure confirms it. Only confirmed failures give 429. When pending attempts are what fills the window, a new attempt waits (up to about 2s) for them to finish, so an in-flight success never blocks anyone.
+- **Failures older than the window and expired tokens are purged every minute.**
+- **Unknown emails still run a full argon2 verification** against a throwaway hash (computed at boot), so response time doesn't reveal which emails are registered. A password outside 10 to 1024 characters skips hashing for every email, which reveals only that the password is invalid.
 
 ## Events
 
