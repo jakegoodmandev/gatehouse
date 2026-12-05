@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { registeredUser } from "./test/auth.ts";
+import { createdEventId, createdTicketTypeId, eventAction } from "./test/events.ts";
+import { createdOrderId, GOOD_CARD, oneLine, payOrder } from "./test/orders.ts";
 import { addMember, changeRole, orgWithOwner } from "./test/orgs.ts";
+import { canDeliver, type Received, startReceiver } from "./test/receiver.ts";
 import { createdTeamId, joinTeam, removeTeamMember } from "./test/teams.ts";
 import {
   createWebhook,
@@ -154,5 +157,78 @@ describe("Lead Webhooks", () => {
     const { next_cursor } = z.object({ next_cursor: z.string() }).parse(ownerPage.body);
 
     expect((await listWebhooks(orgId, lead.token, `?cursor=${next_cursor}`)).status).toBe(400);
+  });
+});
+
+const receivers: ReturnType<typeof startReceiver>[] = [];
+afterEach(async () => {
+  await Promise.all(receivers.splice(0).map((r) => r.stop()));
+});
+
+/** A receiver and a Webhook for `order.paid` registered by `token` that sends to it. */
+async function hooked(orgId: string, token: string) {
+  const receiver = startReceiver();
+  receivers.push(receiver);
+  const response = await createWebhook(orgId, token, {
+    url: receiver.url(),
+    events: ["order.paid"],
+  });
+  if (response.status !== 201) throw new Error(`create webhook failed: ${response.status}`);
+  return receiver;
+}
+
+/** A published event on `teamId` (or no team) with one ticket type. */
+async function eventOnSale(orgId: string, token: string, teamId: string | null) {
+  const eventId = await createdEventId(orgId, token, { team_id: teamId });
+  const ticketTypeId = await createdTicketTypeId(orgId, eventId, token);
+  const published = await eventAction(orgId, eventId, "publish", token);
+  if (published.status !== 200) throw new Error(`publish failed: ${published.status}`);
+  return { eventId, ticketTypeId };
+}
+
+/** Buys and pays one ticket for the event, firing `order.paid`, and returns the order id. */
+async function paidOrder(sale: { eventId: string; ticketTypeId: string }) {
+  const buyer = await registeredUser("Buyer");
+  const orderId = await createdOrderId(sale.eventId, buyer.token, oneLine(sale.ticketTypeId));
+  const paid = await payOrder(orderId, buyer.token, { card_number: GOOD_CARD });
+  if (paid.status !== 200) throw new Error(`pay failed: ${paid.status}`);
+  return orderId;
+}
+
+const orderIdOf = (received: Received) =>
+  z.object({ order: z.object({ id: z.string() }) }).parse(received.body.data).order.id;
+
+/**
+ * The order ids `receiver` got, once `orgReceiver` (an Org Webhook, which gets everything)
+ * has all `orderIds`. Deliveries of one occurrence are queued together, so a short grace
+ * after that is enough for anything else to arrive.
+ */
+async function receivedOrderIds(
+  receiver: ReturnType<typeof startReceiver>,
+  orgReceiver: ReturnType<typeof startReceiver>,
+  orderIds: string[],
+) {
+  await orgReceiver.waitFor(orderIds.length);
+  expect(orgReceiver.received.map(orderIdOf).toSorted()).toEqual(orderIds.toSorted());
+  await Bun.sleep(1_000);
+  return receiver.received.map(orderIdOf).toSorted();
+}
+
+describe.runIf(canDeliver)("Lead Webhook deliveries", () => {
+  it("receive only occurrences for events their creator leads, subtrees included", async () => {
+    const { owner, orgId, teamId, lead } = await orgWithLead();
+    const childTeam = await createdTeamId(orgId, owner.token, teamId);
+    const otherTeam = await createdTeamId(orgId, owner.token);
+    const orgReceiver = await hooked(orgId, owner.token);
+    const leadReceiver = await hooked(orgId, lead.token);
+
+    const led = await paidOrder(await eventOnSale(orgId, owner.token, teamId));
+    const ledChild = await paidOrder(await eventOnSale(orgId, owner.token, childTeam));
+    const other = await paidOrder(await eventOnSale(orgId, owner.token, otherTeam));
+    const noTeam = await paidOrder(await eventOnSale(orgId, owner.token, null));
+
+    expect(
+      await receivedOrderIds(leadReceiver, orgReceiver, [led, ledChild, other, noTeam]),
+    ).toEqual([led, ledChild].toSorted());
   });
 });
