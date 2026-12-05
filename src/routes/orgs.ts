@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
@@ -10,6 +10,7 @@ import {
   listMembers,
   type MemberChangeFailure,
   removeMember,
+  wasDemotedDuringRequest,
 } from "../lib/orgs/members.ts";
 import { createOrg, getOrg, listOrgsForUser } from "../lib/orgs/orgs.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
@@ -72,11 +73,23 @@ async function targetMemberId(c: { req: { param: (name: "userId") => string } },
   return userId;
 }
 
+/**
+ * The Owner check for changing or removing a Member. A caller the target demoted while this
+ * request was in flight is let through: the locked check in `src/lib/orgs/members.ts` then
+ * answers 409 `last_owner` if the target is the last Owner, else 403.
+ */
+async function assertOwnerOrConcurrentlyDemoted(c: Context<MemberEnv>, targetId: string) {
+  if (c.var.role === "owner") return;
+  const { orgId, user, receivedAt } = c.var;
+  if (await wasDemotedDuringRequest(orgId, user.id, targetId, receivedAt)) return;
+  assertOwner(c);
+}
+
 const changeRoleBody = z.object({ role: roleSchema });
 
 orgRoutes.patch("/orgs/:orgId/members/:userId", async (c) => {
   const userId = await targetMemberId(c, c.var.orgId);
-  assertOwner(c);
+  await assertOwnerOrConcurrentlyDemoted(c, userId);
   const body = await readJson(c.req.raw, changeRoleBody);
   const result = await changeMemberRole(c.var.orgId, c.var.user.id, userId, body.role);
   if (!result.ok) throw memberChangeError(result.code);
@@ -85,7 +98,7 @@ orgRoutes.patch("/orgs/:orgId/members/:userId", async (c) => {
 
 orgRoutes.delete("/orgs/:orgId/members/:userId", async (c) => {
   const userId = await targetMemberId(c, c.var.orgId);
-  assertOwner(c);
+  await assertOwnerOrConcurrentlyDemoted(c, userId);
   const result = await removeMember(c.var.orgId, c.var.user.id, userId);
   if (!result.ok) throw memberChangeError(result.code);
   return c.body(null, 204);

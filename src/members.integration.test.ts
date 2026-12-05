@@ -254,7 +254,7 @@ describe("PATCH /api/orgs/{orgId}/members/{userId}", () => {
   });
 
   it("keeps one owner when two owners demote each other at the same moment", async () => {
-    for (let round = 0; round < 5; round++) {
+    for (let round = 0; round < 30; round++) {
       const { orgId, owner, member } = await orgWithMember("owner");
       const responses = await Promise.all([
         changeRole(orgId, member.id, owner.token, { role: "staff" }),
@@ -269,6 +269,14 @@ describe("PATCH /api/orgs/{orgId}/members/{userId}", () => {
       const roles = memberRoles.parse(members.body).items.map((m) => m.role);
       expect(roles.filter((role) => role === "owner")).toHaveLength(1);
     }
+  });
+
+  it("gives 403 to an owner who was demoted before their request arrived", async () => {
+    const { orgId, owner, member } = await orgWithMember("owner");
+    expect((await changeRole(orgId, member.id, owner.token, { role: "staff" })).status).toBe(200);
+    const response = await changeRole(orgId, owner.id, member.token, { role: "staff" });
+    expect(response.status).toBe(403);
+    expect(response.body).toMatchObject({ error: { code: "forbidden" } });
   });
 });
 
@@ -295,7 +303,7 @@ describe("DELETE /api/orgs/{orgId}/members/{userId}", () => {
   });
 
   it("keeps one owner when two owners remove each other at the same moment", async () => {
-    for (let round = 0; round < 5; round++) {
+    for (let round = 0; round < 30; round++) {
       const { orgId, owner, member } = await orgWithMember("owner");
       const responses = await Promise.all([
         removeMember(orgId, member.id, owner.token),
