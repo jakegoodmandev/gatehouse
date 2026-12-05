@@ -1,17 +1,16 @@
 import type { TransactionSql } from "postgres";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { config } from "../../config.ts";
 import { db, type Sql } from "../../db/client.ts";
 import {
-  type Order,
+  insertTickets,
+  newTicketCode,
   ORDER_COLUMNS,
   type OrderItem,
+  type OrderResponse,
   type OrderRow,
   type Ticket,
-  TICKET_COLUMNS,
-  type TicketRow,
   toOrder,
-  toTicket,
 } from "./orders.ts";
 
 /** The idempotency keyspace of this endpoint (keys are scoped per user and endpoint). */
@@ -26,8 +25,6 @@ export type CreateOrderInput = {
   /** Request lines, ticket type ids lowercase. Lines for the same type may repeat. */
   lines: OrderLine[];
 };
-
-export type OrderResponse = { order: Order; tickets: Ticket[] };
 
 export type CreateOrderFailure =
   | "not_found"
@@ -98,9 +95,6 @@ export async function findStoredOrder(
   const hash = requestHash(eventId, mergeLines(lines));
   return lookupStoredOrder(db(), userId, idempotencyKey, hash);
 }
-
-/** A ticket code: 144 random bits, base64url (24 characters). */
-const newTicketCode = () => randomBytes(18).toString("base64url");
 
 type TicketTypeRow = {
   id: string;
@@ -218,9 +212,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
           price_cents: item.unit_price_cents,
         })),
       );
-      const inserted = await tx<TicketRow[]>`
-        INSERT INTO tickets ${tx(ticketRows)} RETURNING ${tx(TICKET_COLUMNS)}`;
-      tickets = inserted.map(toTicket);
+      tickets = await insertTickets(tx, ticketRows);
     }
 
     const body: OrderResponse = { order: toOrder(orderRow, items), tickets };

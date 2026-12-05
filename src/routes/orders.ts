@@ -1,7 +1,8 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import { getPublishedEvent } from "../lib/events/events.ts";
-import { parseJsonBody } from "../lib/http/body.ts";
+import { parseJsonBody, readJson } from "../lib/http/body.ts";
 import { ApiError, type ErrorCode } from "../lib/http/errors.ts";
 import { type AuthEnv, requireAuth } from "../lib/http/require-auth.ts";
 import {
@@ -9,6 +10,11 @@ import {
   type CreateOrderFailure,
   findStoredOrder,
 } from "../lib/orders/create-order.ts";
+import { chargeCard } from "../lib/orders/mock-card.ts";
+import { orderAccess } from "../lib/orders/order-access.ts";
+import { getOrderView, listBuyerOrders, listHolderTickets } from "../lib/orders/order-views.ts";
+import { approvedCard, payOrder, type PayOrderFailure } from "../lib/orders/pay-order.ts";
+import { parsePageQuery } from "../lib/pagination.ts";
 import { idSchema, parseId } from "../lib/validation.ts";
 
 /** Buyer-side order routes. Every route needs a token. */
@@ -86,4 +92,72 @@ orderRoutes.post("/events/:eventId/orders", requireAuth, async (c) => {
   });
   if (!result.ok) throw failure(result.code);
   return created(result.json);
+});
+
+/**
+ * 404 unless the caller may see the `:orderId` Order; 403 if they may see it but it isn't
+ * theirs (Members whose Event Scope covers it). Runs before the body is read: 404 → 403 → 400.
+ */
+async function ownOrderId(c: Context<AuthEnv>): Promise<string> {
+  const orderId = parseId(c.req.param("orderId"));
+  const access = orderId ? await orderAccess(c.var.user.id, orderId) : null;
+  if (!orderId || !access) throw new ApiError("not_found", "Order not found.");
+  if (access !== "buyer") throw new ApiError("forbidden", "Only the buyer can do this.");
+  return orderId;
+}
+
+// Any parseable body without a card the processor knows (no body, `[]`, a missing or
+// non-string `card_number`) is `invalid_card`; only malformed JSON is `validation_error`.
+const payOrderBody = z.unknown();
+
+const cardNumberOf = (body: unknown): unknown =>
+  typeof body === "object" && body !== null && "card_number" in body ? body.card_number : undefined;
+
+const PAY_FAILURES: Record<PayOrderFailure, [ErrorCode, string]> = {
+  not_found: ["not_found", "Order not found."],
+  invalid_order_state: [
+    "invalid_order_state",
+    "Only a pending order that hasn't expired can be paid.",
+  ],
+  payment_declined: ["payment_declined", "The card was declined."],
+};
+
+orderRoutes.post("/orders/:orderId/pay", requireAuth, async (c) => {
+  const orderId = await ownOrderId(c);
+  const body = await readJson(c.req.raw, payOrderBody);
+  const cardNumber = cardNumberOf(body);
+  const outcome = chargeCard(cardNumber);
+  if (outcome === "invalid") throw new ApiError("invalid_card", "Card number is invalid.");
+  const result = await payOrder({
+    orderId,
+    buyer: c.var.user,
+    card: outcome === "approved" ? approvedCard(String(cardNumber)) : { outcome },
+  });
+  if (!result.ok) {
+    const [code, message] = PAY_FAILURES[result.code];
+    throw new ApiError(code, message);
+  }
+  return c.json(result.body, 200);
+});
+
+/** The buyer always sees their order; Members see it if their Event Scope covers it. */
+orderRoutes.get("/orders/:orderId", requireAuth, async (c) => {
+  const orderId = parseId(c.req.param("orderId"));
+  const access = orderId ? await orderAccess(c.var.user.id, orderId) : null;
+  const view = orderId && access ? await getOrderView(orderId) : null;
+  if (!view) throw new ApiError("not_found", "Order not found.");
+  return c.json(view, 200);
+});
+
+orderRoutes.get("/me/orders", requireAuth, async (c) => {
+  const cursorScope = `me-orders:${c.var.user.id}`;
+  const page = parsePageQuery(c.req.query(), cursorScope);
+  return c.json(await listBuyerOrders(c.var.user.id, page, cursorScope));
+});
+
+/** Tickets whose Holder is the caller (by email), whoever bought them. */
+orderRoutes.get("/me/tickets", requireAuth, async (c) => {
+  const cursorScope = `me-tickets:${c.var.user.id}`;
+  const page = parsePageQuery(c.req.query(), cursorScope);
+  return c.json(await listHolderTickets(c.var.user.email, page, cursorScope));
 });
