@@ -30,6 +30,8 @@ describe("parseConfig", () => {
   });
 
   it("rejects an invalid hold duration", () => {
-    expect(() => parseConfig({ ...required, ORDER_HOLD_SECONDS: "soon" })).toThrow();
+    expect(() => parseConfig({ ...required, ORDER_HOLD_SECONDS: "soon" })).toThrow(
+      /ORDER_HOLD_SECONDS/,
+    );
   });
 });

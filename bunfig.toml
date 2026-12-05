@@ -40,3 +40,11 @@ files = ["src/routes/**"]
     { group = ["**/db", "**/db/**", "postgres", "postgres/**"], message = "Routes are HTTP adapters. Move database access into src/lib." },
   ] },
 ]
+
+# Asymmetric matchers (expect.any, objectContaining) are typed `any`.
+[[lint.overrides]]
+files = ["**/*.test.ts"]
+
+[lint.overrides.rules]
+"@typescript-eslint/no-unsafe-assignment" = "off"
+"@typescript-eslint/no-unsafe-return" = "off"

@@ -7,6 +7,16 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - Architecture decisions with real trade-offs are recorded as ADRs in `docs/adr/`.
 - **HTTP on Hono, running on Bun.** It keeps handlers as plain `Request` → `Response` functions. Auth, the org-access check, body limits and error mapping each live in one middleware, which keeps the 401 → 404 → 403 → 400 → 409 order in one place. We considered plain `Bun.serve` routes; it's the same speed but needs more hand-written wiring.
 
+- **No database credential in the repo.** A one-shot `secrets` service writes a random Postgres password into a volume on first boot; Postgres and the API read it from there. `down -v` discards it with the data.
+- **The schema is declarative and runs on every boot.** Files in `db/schema/` (by name, then `functions/`) are applied in one transaction under an advisory lock, so each file must be idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`). There is no migration history table.
+- **IDs are UUIDv4** from `gen_random_uuid()` (122 random bits).
+- **Unexpected errors return 500 with code `internal_error`.** The spec lists no 500 code; the body still uses the error format and never includes internals.
+
+## Pagination
+
+- **Lists are ordered by `(created_at, id)`.** The cursor is the last item's key, HMAC-SHA256-signed with a server key stored in the database (so cursors survive restarts), and any cursor that fails the signature check gives 400 `validation_error`.
+- **`limit` must be a plain integer.** Values like `1.5`, `1e3` or `abc` give 400 `validation_error`, like `limit < 1`.
+
 ## Inventory and orders
 
 - **Prices are locked in when the order is created.** Each Order Item stores `unit_price_cents` at creation, and payment charges exactly the `total_cents` returned then, even if the Ticket Type's price changed during the Hold. Each Ticket copies its item's price, and refunds add up those Ticket prices.
