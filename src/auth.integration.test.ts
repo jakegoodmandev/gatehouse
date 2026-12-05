@@ -158,3 +158,21 @@ describe("POST /api/auth/logout", () => {
     expect((await api("/api/auth/logout", { method: "POST" })).status).toBe(401);
   });
 });
+
+describe("auth edge cases", () => {
+  it("accepts the Bearer scheme in any case", async () => {
+    const { token } = await registeredUser();
+    const response = await api("/api/me", { headers: { authorization: `bearer ${token}` } });
+    expect(response.status).toBe(200);
+  });
+
+  it("gives 401 for a very long email at login", async () => {
+    const response = await login(`${"a".repeat(2000)}@example.com`, PASSWORD);
+    expect(response.status).toBe(401);
+  });
+
+  it("measures names in characters, not UTF-16 units", async () => {
+    expect((await register(uniqueEmail(), PASSWORD, "😀".repeat(200))).status).toBe(201);
+    expect((await register(uniqueEmail(), PASSWORD, "😀".repeat(201))).status).toBe(400);
+  });
+});

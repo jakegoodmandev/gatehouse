@@ -5,7 +5,8 @@ import { ApiError } from "./errors.ts";
 
 export type AuthEnv = { Variables: { user: User; token: string } };
 
-const BEARER = /^Bearer ([A-Za-z0-9_-]{1,256})$/;
+// The scheme is case-insensitive (RFC 9110); the token is base64url.
+const BEARER = /^bearer ([A-Za-z0-9_-]{1,256})$/i;
 
 /**
  * Rejects the request with 401 unless it carries a live bearer token. Mount it before

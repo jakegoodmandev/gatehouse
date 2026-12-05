@@ -16,7 +16,10 @@ let dummyHash: Promise<string> | undefined;
  */
 export async function verifyPassword(password: string, hash: string | null): Promise<boolean> {
   if (hash === null) {
-    dummyHash ??= hashPassword(randomBytes(32).toString("hex"));
+    dummyHash ??= hashPassword(randomBytes(32).toString("hex")).catch((error: unknown) => {
+      dummyHash = undefined; // retry next time instead of caching the failure
+      throw error;
+    });
     await Bun.password.verify(password, await dummyHash);
     return false;
   }

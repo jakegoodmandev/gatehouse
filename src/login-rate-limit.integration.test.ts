@@ -55,3 +55,13 @@ describe("login rate limit", () => {
     expect((await login(email, TEST_PASSWORD)).status).toBe(200);
   });
 });
+
+describe("login rate limit under concurrency", () => {
+  it("never blocks concurrent logins with the right password", async () => {
+    const { email } = await registeredUser();
+    const responses = await Promise.all(
+      Array.from({ length: 15 }, () => login(email, TEST_PASSWORD)),
+    );
+    expect(responses.map((r) => r.status)).toEqual(Array<number>(15).fill(200));
+  });
+});

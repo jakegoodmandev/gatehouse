@@ -8,8 +8,8 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 
 CREATE INDEX IF NOT EXISTS auth_tokens_user_id_idx ON auth_tokens (user_id);
 
--- Login attempts counted by the rate limit, keyed by lowercase email. A row is written
--- before the password is checked and deleted again if the login succeeds.
+-- Failed logins counted by the rate limit, keyed by lowercase email. Rows older than the
+-- window are purged periodically.
 CREATE TABLE IF NOT EXISTS login_failures (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   email text NOT NULL,
@@ -17,3 +17,5 @@ CREATE TABLE IF NOT EXISTS login_failures (
 );
 
 CREATE INDEX IF NOT EXISTS login_failures_email_idx ON login_failures (email, attempted_at);
+CREATE INDEX IF NOT EXISTS login_failures_attempted_at_idx ON login_failures (attempted_at);
+CREATE INDEX IF NOT EXISTS auth_tokens_expires_at_idx ON auth_tokens (expires_at);

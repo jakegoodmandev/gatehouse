@@ -46,9 +46,11 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Logout revokes only the token it was called with.** The user's other tokens stay valid.
 - **Passwords are hashed with argon2id at 19 MiB and 2 passes** (OWASP's minimum), so many concurrent registrations fit in the container's memory.
 - **Password length counts Unicode code points**, so an emoji is one character.
-- **`user` objects are `{id, email, name, created_at}`.** Names are trimmed and must be 1 to 200 characters; emails are trimmed, lowercased and at most 254 characters.
-- **Login validates only that `email` and `password` are strings** (400 otherwise). A malformed email or out-of-range password is just a failed login (401), and still counts towards the rate limit.
-- **The login rate limit is a sliding 60-second window per lowercase email, for known and unknown emails alike.** Attempts 1 to 10 within the window can fail with 401; from then on every attempt gets 429 until the oldest of those failures is 60 seconds old. Rate-limited attempts and successful logins don't count, and a success doesn't clear earlier failures. Each attempt claims its slot under a per-email advisory lock before the password check, so concurrent attempts can't exceed 10 failures.
+- **`user` objects are `{id, email, name, created_at}`.** Names are trimmed and must be 1 to 200 characters (code points); emails are trimmed, lowercased and at most 254 characters.
+- **Login validates only that `email` and `password` are strings** (400 otherwise). A malformed email or out-of-range password is just a failed login (401) and counts towards the rate limit, except an email over 254 characters, which no user can have: it gets 401 without being recorded.
+- **The `Bearer` scheme is matched case-insensitively** (RFC 9110).
+- **The login rate limit is a sliding 60-second window per lowercase email, for known and unknown emails alike.** We read "more than 10 failed logins" as "the attempt after the 10th failure": failures 1 to 10 get 401, and from then on every attempt gets 429, the right password included, until the oldest of those failures is 60 seconds old. Rate-limited attempts and successful logins don't count, and a success doesn't clear earlier failures. Each attempt is decided under a per-email advisory lock held through the password check, so concurrent attempts can't exceed 10 failures and in-flight successes never block anyone. Logins for one email are therefore serialized.
+- **Failures older than the window and expired tokens are purged every minute.**
 - **Unknown emails still run a full argon2 verification** against a throwaway hash, so response time doesn't reveal which emails are registered.
 
 ## Events

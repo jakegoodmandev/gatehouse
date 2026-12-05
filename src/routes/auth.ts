@@ -20,7 +20,7 @@ authRoutes.post("/auth/register", async (c) => {
 });
 
 // Login checks only that both fields are strings: a malformed email simply fails to log in.
-const loginBody = z.object({ email: z.string().max(1024), password: z.string() });
+const loginBody = z.object({ email: z.string(), password: z.string() });
 
 authRoutes.post("/auth/login", async (c) => {
   const body = await readJson(c.req.raw, loginBody);

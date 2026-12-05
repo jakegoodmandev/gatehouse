@@ -35,5 +35,9 @@ export function isPasswordLengthValid(value: string): boolean {
   return passwordSchema.safeParse(value).success;
 }
 
-/** A display name: non-empty after trimming, at most 200 characters. */
-export const nameSchema = z.string().trim().min(1).max(200);
+/** A display name: 1 to 200 characters (code points) after trimming. */
+export const nameSchema = z
+  .string()
+  .trim()
+  .refine((value) => codePoints(value) >= 1, { message: "Name is required." })
+  .refine((value) => codePoints(value) <= 200, { message: "Name must be at most 200 characters." });
