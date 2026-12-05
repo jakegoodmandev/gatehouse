@@ -12,6 +12,7 @@ import { orderRoutes } from "./routes/orders.ts";
 import { orgOrderRoutes } from "./routes/org-orders.ts";
 import { orgRoutes } from "./routes/orgs.ts";
 import { publicEventRoutes } from "./routes/public-events.ts";
+import { refundRoutes } from "./routes/refunds.ts";
 import { ticketTypeRoutes } from "./routes/ticket-types.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
 
@@ -71,6 +72,7 @@ export function createApp(): Hono {
   app.route("/api", orgEventRoutes);
   app.route("/api", ticketTypeRoutes);
   app.route("/api", orgOrderRoutes);
+  app.route("/api", refundRoutes);
   app.route("/api", publicEventRoutes);
   app.route("/api", orderRoutes);
   app.route("/api", webhookRoutes);

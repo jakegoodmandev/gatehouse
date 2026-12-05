@@ -41,7 +41,6 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Expiring overdue orders skips ones another transaction has locked** (`SKIP LOCKED`). Waiting could deadlock with a payment, which locks its order before the ticket types. The cost is a rare false `sold_out` while an overdue order is being paid (that payment fails, and the next claim releases it). Quantity edits release overdue holds first too, so `quantity_below_sold` counts only real Holds.
 - **Free orders fire `order.paid`**, including free orders created by Promotion.
 - **Promotion ignores the buyer's other orders.** If the first person in line already has a pending order for that ticket type, they are still promoted and get a second order. Their place in line is what counts.
-- **Refunding $0 tickets is allowed.** It voids the tickets, releases the units, and writes a `refund` ledger entry of 0, because each refund writes one entry.
 - **Payment checks run 401 → 404 → 403 → 400 (`invalid_card`) → 409 (`invalid_order_state`) → 402 (`payment_declined`).** The spec doesn't place 402; the order's state is checked before the card is charged, so a declined card on a paid or overdue order is 409.
 - **`card_number` must be exactly one of the two spec cards.** Anything else is 400 `invalid_card`: spaces, a number instead of a string, `null`, a missing field, and any parseable body without one (no body, `[]`, a bare string). Only malformed JSON is 400 `validation_error`.
 - **Paying needs the event to be published.** An order of a cancelled event is 409 `invalid_order_state`, checked in the same conditional transition. Pay locks only the order row, so cancelling an event must lock its pending orders before collecting paid ones to refund.
@@ -51,6 +50,17 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Order views show an overdue pending order as `expired` at once**, before the sweeper or the next claim marks it in the database. That matches pay and cancel, which already treat it as expired.
 - **Tickets are inserted in batches of 5,000** in the order's transaction, so the largest order the limits allow (100 lines × 1000 units) stays under Postgres's 65,535-parameter limit.
 - **`/me/tickets` lists tickets in every status** (`valid`, `checked_in`, `void`) for every org, matched on the caller's lowercase email. `/me/orders` lists the caller's orders in every status. Org order lists include pending and expired orders too.
+
+## Refunds and ledger
+
+- **Refund objects are `{id, order_id, amount_cents, ticket_ids, created_at}`.** A Refund is its `refund` ledger entry: `id` and `created_at` are the entry's, and there is no separate refunds table. `ticket_ids` are the distinct ids refunded, lowercase and sorted.
+- **Check order for refunds:** 401 → 404 (order not in this org or its event not covered) → 403 (event not Led) → 400 (`Idempotency-Key`, body shape) → a used key (replay the stored 201, or 409 `idempotency_conflict`) → 409 `invalid_order_state` → 400 (empty list, or a ticket that isn't this order's) → 409 `already_refunded` → 409 `ticket_checked_in`. The order's state comes before the ticket checks, so refunding a pending, cancelled or fully refunded order is always `invalid_order_state`, whatever ids are sent.
+- **Refunding $0 tickets is allowed.** It voids the tickets, releases the units, and writes a `refund` ledger entry of 0, because each refund writes one entry.
+- **A repeated ticket id counts once**, and the idempotency hash uses the distinct ids sorted, so their order doesn't make two requests different.
+- **Refunds lock the order row, then its tickets in id order, then their ticket types in id order**, the same order as payment. Concurrent refunds of one order run one at a time, so a ticket is refunded once.
+- **`order.refunded` carries the refund response, `{refund, order}`.** It has no ticket codes.
+- **Ledger entry objects are `{id, org_id, order_id, type, amount_cents, created_at}`.** The page and `summary` come from one SQL statement, so they read the same snapshot.
+- **Refunds don't promote from the waitlist yet.** Released units go straight back on sale until the waitlist ticket (#13) hooks into the release.
 
 ## Tickets
 
