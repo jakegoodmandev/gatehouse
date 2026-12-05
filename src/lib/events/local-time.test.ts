@@ -8,9 +8,12 @@ describe("parseTimezone", () => {
     expect(parseTimezone("UTC")).toBe("UTC");
   });
 
-  it.each(["Nope/Zone", "", "+05:00", "-04:00", "EST5EDT/x"])("rejects %j", (zone) => {
-    expect(parseTimezone(zone)).toBeNull();
-  });
+  it.each(["Nope/Zone", "", "+05:00", "-04:00", "EST5EDT/x", "T10:00+05:00"])(
+    "rejects %j",
+    (zone) => {
+      expect(parseTimezone(zone)).toBeNull();
+    },
+  );
 });
 
 describe("parseLocalTime", () => {
@@ -18,6 +21,8 @@ describe("parseLocalTime", () => {
     expect(parseLocalTime("2027-03-14T10:00")).toBe("2027-03-14T10:00");
     expect(parseLocalTime("2027-03-14T10:00:00")).toBe("2027-03-14T10:00");
     expect(parseLocalTime("2027-03-14T10:00:30")).toBe("2027-03-14T10:00:30");
+    expect(parseLocalTime("1900-01-01T00:00")).toBe("1900-01-01T00:00");
+    expect(parseLocalTime("9998-12-31T23:59")).toBe("9998-12-31T23:59");
   });
 
   it.each([
@@ -28,6 +33,10 @@ describe("parseLocalTime", () => {
     "2027-03-14T24:00",
     "2027-03-14 10:00",
     "2027-03-14T10:00:00.5",
+    "2027-03-14T23:59:60",
+    "0001-01-01T00:00",
+    "1899-12-31T23:59",
+    "9999-01-01T00:00",
     "not a time",
   ])("rejects %j", (value) => {
     expect(parseLocalTime(value)).toBeNull();

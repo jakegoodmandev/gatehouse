@@ -67,7 +67,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 ## Events
 
 - **Time zones are IANA names, matched case-insensitively** and returned in canonical spelling (`america/toronto` → `America/Toronto`). Fixed offsets like `+05:00` are 400 `validation_error`, even though the runtime accepts them. Aliases such as `Asia/Calcutta` are kept as sent.
-- **Local times are `YYYY-MM-DDTHH:mm`, with optional `:ss`.** Anything with an offset, a `Z`, fractional seconds or an impossible date is 400 `validation_error`. They come back as `HH:mm`, or `HH:mm:ss` when the seconds aren't zero.
+- **Local times are `YYYY-MM-DDTHH:mm`, with optional `:ss`.** Anything with an offset, a `Z`, fractional seconds, second `:60`, an impossible date or a year outside 1900 to 9998 is 400 `validation_error`. They come back as `HH:mm`, or `HH:mm:ss` when the seconds aren't zero.
 - **`ends_at` after `starts_at` compares the UTC instants**, so it's correct across a DST change, and a failure is 400 `validation_error`.
 - **`description` is optional** (defaults to empty, at most 10,000 characters); `title` follows the name rule (1 to 200 characters, trimmed). PATCH fields can't be `null`.
 - **Event objects are `{id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, status, cover_url, created_at}`.**
