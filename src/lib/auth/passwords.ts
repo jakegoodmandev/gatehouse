@@ -10,6 +10,11 @@ export function hashPassword(password: string): Promise<string> {
 
 let dummyHash: Promise<string> | undefined;
 
+/** Computes the throwaway hash up front, so the first unknown-email login isn't slower. */
+export async function warmDummyHash(): Promise<void> {
+  await verifyPassword("warm-up password", null);
+}
+
 /**
  * Checks a password against a stored hash. With no hash (unknown email) it still runs a
  * full verification against a throwaway hash, so timing doesn't reveal which emails exist.

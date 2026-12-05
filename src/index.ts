@@ -5,6 +5,7 @@ import { loadAppSecret } from "./db/app-secrets.ts";
 import { db } from "./db/client.ts";
 import { applySchema, waitForDatabase } from "./db/migrate.ts";
 import { purgeStaleAuthRows } from "./lib/auth/login.ts";
+import { warmDummyHash } from "./lib/auth/passwords.ts";
 import { setCursorKey } from "./lib/pagination.ts";
 
 const env = config();
@@ -12,6 +13,7 @@ const sql = db();
 await waitForDatabase(sql);
 await applySchema(sql, join(import.meta.dir, "..", "db", "schema"));
 setCursorKey(await loadAppSecret(sql, "pagination_cursor_key"));
+await warmDummyHash();
 
 const purgeTimer = setInterval(() => {
   purgeStaleAuthRows().catch((error: unknown) => {
