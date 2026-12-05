@@ -52,6 +52,23 @@ describe("POST /api/orgs/{orgId}/events/{eventId}/ticket-types", () => {
     });
   });
 
+  it("reads a sales bound with no offset as UTC", async () => {
+    const { orgId, owner } = await orgWithOwner();
+    const eventId = await createdEventId(orgId, owner.token);
+    const response = await createTicketType(orgId, eventId, owner.token, {
+      ...validTicketType,
+      sales_start: "2027-05-01T10:00:00",
+      sales_end: "2027-05-02T10:00",
+    });
+    expect(response.status).toBe(201);
+    expect(response.body).toMatchObject({
+      ticket_type: {
+        sales_start: "2027-05-01T10:00:00.000Z",
+        sales_end: "2027-05-02T10:00:00.000Z",
+      },
+    });
+  });
+
   it.each([
     ["missing name", { price_cents: 100, quantity: 1 }],
     ["blank name", { ...validTicketType, name: "  " }],
@@ -64,7 +81,6 @@ describe("POST /api/orgs/{orgId}/events/{eventId}/ticket-types", () => {
     ["zero max_per_order", { ...validTicketType, max_per_order: 0 }],
     ["max_per_order over the cap", { ...validTicketType, max_per_order: 1001 }],
     ["malformed sales_start", { ...validTicketType, sales_start: "tomorrow" }],
-    ["sales_end without a zone", { ...validTicketType, sales_end: "2027-05-01T10:00:00" }],
     [
       "sales_end before sales_start",
       {
