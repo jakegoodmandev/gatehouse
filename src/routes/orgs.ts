@@ -15,12 +15,16 @@ import {
 import { createOrg, getOrg, listOrgsForUser } from "../lib/orgs/orgs.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import { emailSchema, isId, nameSchema, roleSchema, slugSchema } from "../lib/validation.ts";
+import { orgEventRoutes } from "./events.ts";
 
 export const orgRoutes = new Hono<MemberEnv>();
 
 // In Hono `/x/*` also matches `/x`, so these two cover the bare paths too.
 orgRoutes.use("/orgs/*", requireAuth);
 orgRoutes.use("/orgs/:orgId/*", requireMember);
+
+// Everything under an org shares the checks above.
+orgRoutes.route("/", orgEventRoutes);
 
 const createOrgBody = z.object({ name: nameSchema, slug: slugSchema });
 

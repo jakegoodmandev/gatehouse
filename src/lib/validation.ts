@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseLocalTime, parseTimezone } from "./events/local-time.ts";
 
 /** Resource IDs are UUIDs. A path ID that isn't one names nothing, so treat it as 404. */
 export const idSchema = z.uuid();
@@ -48,3 +49,32 @@ export const slugSchema = z
   .regex(/^[a-z0-9-]{3,40}$/, "Slug must be 3 to 40 lowercase letters, digits and hyphens.");
 
 export const roleSchema = z.enum(["owner", "staff"]);
+
+/** An Event title: 1 to 200 characters (code points) after trimming. */
+export const titleSchema = z
+  .string()
+  .trim()
+  .refine((value) => codePoints(value) >= 1, { message: "Title is required." })
+  .refine((value) => codePoints(value) <= 200, {
+    message: "Title must be at most 200 characters.",
+  });
+
+export const descriptionSchema = z.string().refine((value) => codePoints(value) <= 10_000, {
+  message: "Description must be at most 10000 characters.",
+});
+
+/** An IANA time zone name, returned in its canonical spelling. Offsets aren't accepted. */
+export const timezoneSchema = z.string().transform((value, ctx) => {
+  const zone = parseTimezone(value);
+  if (zone) return zone;
+  ctx.addIssue({ code: "custom", message: "Unknown time zone." });
+  return z.NEVER;
+});
+
+/** A wall-clock time with no offset, like `2027-03-14T10:00`, normalized. */
+export const localTimeSchema = z.string().transform((value, ctx) => {
+  const time = parseLocalTime(value);
+  if (time) return time;
+  ctx.addIssue({ code: "custom", message: "Use a local time like 2027-03-14T10:00." });
+  return z.NEVER;
+});
