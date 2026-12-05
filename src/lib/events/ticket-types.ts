@@ -205,6 +205,12 @@ export async function updateTicketType(
       WHERE id = ${ticketTypeId} AND sold + held <= ${quantity}
       RETURNING ${tx(TICKET_TYPE_COLUMNS)}`;
     if (!row) return { ok: false, code: "quantity_below_sold" };
-    return { ok: true, ticketType: toTicketType(row) };
+    if (quantity <= current.quantity) return { ok: true, ticketType: toTicketType(row) };
+    // Raising quantity is a Release: the new units go to the Waitlist first.
+    await tx`SELECT promote_from_waitlist(${ticketTypeId})`;
+    const [promoted] = await tx<TicketTypeRow[]>`
+      SELECT ${tx(TICKET_TYPE_COLUMNS)} FROM ticket_types WHERE id = ${ticketTypeId}`;
+    if (!promoted) throw new Error("ticket type disappeared under lock");
+    return { ok: true, ticketType: toTicketType(promoted) };
   });
 }

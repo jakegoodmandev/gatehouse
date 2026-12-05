@@ -46,7 +46,7 @@ describe("webhook registration", () => {
     expect(await listWebhooks(orgId, owner.token)).toMatchObject({ body: { items: [] } });
   });
 
-  it("is Owner only: Staff get 403, outsiders and other orgs 404", async () => {
+  it("gives Unscoped Staff 403, and outsiders and other orgs 404", async () => {
     const { owner, orgId, member } = await orgWithMember("staff");
     const created = await createWebhook(orgId, owner.token, {
       url: PUBLIC_URL,

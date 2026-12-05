@@ -1,6 +1,12 @@
+import type { TransactionSql } from "postgres";
 import { createHash } from "node:crypto";
-import { db } from "../../db/client.ts";
-import { coveredEventsCondition, type EventScope, ledEventsCondition } from "../events/scope.ts";
+import { db, type Sql } from "../../db/client.ts";
+import {
+  coveredEventsCondition,
+  type EventScope,
+  ledEventsCondition,
+  lockEventScope,
+} from "../events/scope.ts";
 import {
   type Order,
   ORDER_COLUMNS,
@@ -26,23 +32,40 @@ export type Refund = {
 /** The `{refund, order}` body of a refund, also the `data` of `order.refunded`. */
 export type RefundResponse = { refund: Refund; order: Order };
 
+/** `not_found` unless the Event Scope covers the order's event, `forbidden` unless it Leads it. */
+type RefundAccess = "ok" | "not_found" | "forbidden";
+
 /**
- * Whether the caller may refund the `orderId` Order of `orgId`: `not_found` unless their
- * Event Scope covers its event, `forbidden` unless it also Leads it. The one refund
- * permission check; routes call it before the body or Idempotency-Key is read.
+ * Reads `RefundAccess` with `sql`. With `lock`, the order's event row is locked for share,
+ * so a move of the event waits for the refund (lock order: tree, org_members, event).
+ */
+async function readRefundAccess(
+  sql: Sql | TransactionSql,
+  scope: EventScope,
+  orgId: string,
+  orderId: string,
+  lock: boolean,
+): Promise<RefundAccess> {
+  const [row] = await sql<{ led: boolean }[]>`
+    SELECT (TRUE ${ledEventsCondition(sql, scope, "e")}) AS led
+    FROM orders o JOIN events e ON e.id = o.event_id
+    WHERE o.id = ${orderId} AND e.org_id = ${orgId} ${coveredEventsCondition(sql, scope, "e")}
+    ${lock ? sql`FOR SHARE OF e` : sql``}`;
+  if (!row) return "not_found";
+  return row.led ? "ok" : "forbidden";
+}
+
+/**
+ * Whether the caller may refund the `orderId` Order of `orgId`, with the request's Event
+ * Scope. Routes call it before the body or Idempotency-Key is read, for 404 → 403 → 400;
+ * `refundOrder` checks again under a locked scope.
  */
 export async function refundAccess(
   scope: EventScope,
   orgId: string,
   orderId: string,
-): Promise<"ok" | "not_found" | "forbidden"> {
-  const sql = db();
-  const [row] = await sql<{ led: boolean }[]>`
-    SELECT (TRUE ${ledEventsCondition(sql, scope, "e")}) AS led
-    FROM orders o JOIN events e ON e.id = o.event_id
-    WHERE o.id = ${orderId} AND e.org_id = ${orgId} ${coveredEventsCondition(sql, scope, "e")}`;
-  if (!row) return "not_found";
-  return row.led ? "ok" : "forbidden";
+): Promise<RefundAccess> {
+  return readRefundAccess(db(), scope, orgId, orderId, false);
 }
 
 export type RefundOrderInput = {
@@ -56,6 +79,7 @@ export type RefundOrderInput = {
 
 export type RefundOrderFailure =
   | "not_found"
+  | "forbidden"
   | "validation_error"
   | "invalid_order_state"
   | "already_refunded"
@@ -80,6 +104,10 @@ const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * Refunds tickets of an Order, all or nothing, in one transaction:
  *
+ * 0. The caller's Event Scope is held by `lockEventScope` and the order's event locked for
+ *    share, then they must cover the event (`not_found`) and Lead it (`forbidden`). So a
+ *    Lead removed, an Owner demoted or an event moved meanwhile can't refund, nor replay
+ *    a stored response, and those changes wait for a refund already past this point.
  * 1. A per-(user, endpoint, key) advisory lock serializes requests with the same key; a
  *    stored response for the same request is replayed, another request is a conflict.
  * 2. The order row is locked, so refunds of one order run one at a time. The list must be
@@ -90,7 +118,8 @@ const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  * 4. The tickets become void, their units leave `sold` (ticket types in id order, after
  *    the order, as in payment), the order becomes `refunded` once no ticket is left, else
  *    `partially_refunded`, one `refund` ledger entry is written for the locked-in prices
- *    (0 included) and `order.refunded` is queued.
+ *    (0 included) and `order.refunded` is queued. Then each of those ticket types
+ *    promotes from its Waitlist.
  * 5. The response is stored under the key in the same transaction; failures return before
  *    anything is written, so they never use up a key.
  */
@@ -101,6 +130,10 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
   const hash = requestHash(input.orderId, ticketIds);
 
   return db().begin(async (tx): Promise<RefundOrderResult> => {
+    const scope = await lockEventScope(tx, input.orgId, input.userId);
+    const access = await readRefundAccess(tx, scope, input.orgId, input.orderId, true);
+    if (access !== "ok") return { ok: false, code: access };
+
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(
       ${`${input.userId}:${ENDPOINT}:${input.idempotencyKey}`}, 0))`;
     const [stored] = await tx<{ request_hash: string; response: string }[]>`
@@ -143,12 +176,13 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
 
     const units = new Map<string, number>();
     for (const t of tickets) units.set(t.ticket_type_id, (units.get(t.ticket_type_id) ?? 0) + 1);
-    for (const [ticketTypeId, count] of [...units].toSorted(([a], [b]) => byId(a, b))) {
-      const released = await tx`
+    const released = [...units].toSorted(([a], [b]) => byId(a, b));
+    for (const [ticketTypeId, count] of released) {
+      const updated = await tx`
         UPDATE ticket_types SET sold = sold - ${count}, updated_at = now()
         WHERE id = ${ticketTypeId} AND sold >= ${count}
         RETURNING id`;
-      if (released.length !== 1) throw new Error("sold units missing for refunded tickets");
+      if (updated.length !== 1) throw new Error("sold units missing for refunded tickets");
     }
 
     const [orderRow] = await tx<(OrderRow & { org_id: string })[]>`
@@ -184,6 +218,10 @@ export async function refundOrder(input: RefundOrderInput): Promise<RefundOrderR
     // In this transaction, so the Delivery exists exactly when the refund does (ADR 0002).
     await tx`SELECT enqueue_webhook_deliveries(${orderRow.org_id}, ${orderRow.event_id},
       'order.refunded', ${tx.json(body)})`;
+    // The released units go to each type's Waitlist before public sale (a Release).
+    for (const [ticketTypeId] of released) {
+      await tx`SELECT promote_from_waitlist(${ticketTypeId})`;
+    }
     const json = JSON.stringify(body);
     await tx`
       INSERT INTO idempotency_keys (user_id, endpoint, key, request_hash, status_code, response)

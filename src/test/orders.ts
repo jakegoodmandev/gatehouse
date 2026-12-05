@@ -56,6 +56,7 @@ export const orderBody = z.object({
       holder_name: z.string(),
       code: z.string(),
       status: z.string(),
+      checked_in_at: z.string().nullable(),
       price_cents: z.number(),
     }),
   ),

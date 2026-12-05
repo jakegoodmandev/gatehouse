@@ -33,6 +33,7 @@ export type Ticket = {
   holder_name: string;
   code: string;
   status: TicketStatus;
+  checked_in_at: string | null;
   price_cents: number;
   created_at: string;
 };
@@ -81,7 +82,10 @@ export function toOrder(row: OrderRow, items: OrderItem[]): Order {
   };
 }
 
-export type TicketRow = Omit<Ticket, "created_at"> & { created_at: Date };
+export type TicketRow = Omit<Ticket, "checked_in_at" | "created_at"> & {
+  checked_in_at: Date | null;
+  created_at: Date;
+};
 
 export const TICKET_COLUMNS = [
   "id",
@@ -92,12 +96,17 @@ export const TICKET_COLUMNS = [
   "holder_name",
   "code",
   "status",
+  "checked_in_at",
   "price_cents",
   "created_at",
 ] as const;
 
 export function toTicket(row: TicketRow): Ticket {
-  return { ...row, created_at: row.created_at.toISOString() };
+  return {
+    ...row,
+    checked_in_at: row.checked_in_at?.toISOString() ?? null,
+    created_at: row.created_at.toISOString(),
+  };
 }
 
 /** The `{order, tickets}` body of order creation, payment and `GET /orders/{id}`. */
@@ -107,7 +116,7 @@ export type OrderResponse = { order: Order; tickets: Ticket[] };
 export const newTicketCode = () => randomBytes(18).toString("base64url");
 
 /** A Ticket to insert: everything but the generated id, status and timestamps. */
-export type NewTicket = Omit<Ticket, "id" | "status" | "created_at">;
+export type NewTicket = Omit<Ticket, "id" | "status" | "checked_in_at" | "created_at">;
 
 /** Postgres allows 65,535 parameters per statement; a ticket row takes 7. */
 const TICKET_BATCH = 5000;

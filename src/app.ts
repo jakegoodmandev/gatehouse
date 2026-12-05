@@ -6,6 +6,7 @@ import type { ErrorCode } from "./lib/http/errors.ts";
 import { ApiError, ERROR_STATUS, errorBody } from "./lib/http/errors.ts";
 import { requireAuth } from "./lib/http/require-auth.ts";
 import { requireMember } from "./lib/http/require-member.ts";
+import { attendeeRoutes } from "./routes/attendees.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { orgCoverRoutes, publicCoverRoutes } from "./routes/covers.ts";
 import { orgEventRoutes } from "./routes/events.ts";
@@ -17,6 +18,7 @@ import { publicEventRoutes } from "./routes/public-events.ts";
 import { refundRoutes } from "./routes/refunds.ts";
 import { teamRoutes } from "./routes/teams.ts";
 import { ticketTypeRoutes } from "./routes/ticket-types.ts";
+import { waitlistRoutes } from "./routes/waitlist.ts";
 import { webhookRoutes } from "./routes/webhooks.ts";
 
 type DriverError = Error & { code?: unknown };
@@ -78,10 +80,12 @@ export function createApp(): Hono {
   app.route("/api", ticketTypeRoutes);
   app.route("/api", orgCoverRoutes);
   app.route("/api", orgOrderRoutes);
+  app.route("/api", attendeeRoutes);
   app.route("/api", refundRoutes);
   app.route("/api", publicEventRoutes);
   app.route("/api", publicCoverRoutes);
   app.route("/api", orderRoutes);
+  app.route("/api", waitlistRoutes);
   app.route("/api", webhookRoutes);
   app.route("/api", teamRoutes);
 
