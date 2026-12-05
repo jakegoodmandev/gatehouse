@@ -90,13 +90,17 @@ export const maxPerOrderSchema = z.number().int().min(1).max(1000);
 
 const isoTimestamp = z.iso.datetime({ offset: true });
 
+const NO_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
 /**
- * A timestamp with `Z` or an offset, seconds optional, returned as UTC ISO with `Z`. The UTC
- * year must be 1900 to 9998, like event times, so Postgres always accepts it.
+ * A UTC timestamp, returned as ISO with `Z`. A time with no offset is read as UTC; `Z` and
+ * offsets are accepted too. Seconds are optional. The UTC year must be 1900 to 9998, like
+ * event times, so Postgres always accepts it.
  */
 export const utcTimestampSchema = z.string().transform((value, ctx) => {
+  const zoned = NO_ZONE.test(value) ? `${value}Z` : value;
   // Zod requires seconds; `2027-05-01T10:00Z` gets `:00` before the zone.
-  const withSeconds = value.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?=Z|[+-])/, "$1:00");
+  const withSeconds = zoned.replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?=Z|[+-])/, "$1:00");
   if (isoTimestamp.safeParse(withSeconds).success) {
     const utc = new Date(withSeconds).toISOString();
     const year = Number(utc.slice(0, 4));
