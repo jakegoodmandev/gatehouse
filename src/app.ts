@@ -5,6 +5,7 @@ import type { ErrorCode } from "./lib/http/errors.ts";
 import { ApiError, ERROR_STATUS, errorBody } from "./lib/http/errors.ts";
 import { requireAuth } from "./lib/http/require-auth.ts";
 import { requireMember } from "./lib/http/require-member.ts";
+import { attendeeRoutes } from "./routes/attendees.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { orgCoverRoutes, publicCoverRoutes } from "./routes/covers.ts";
 import { orgEventRoutes } from "./routes/events.ts";
@@ -76,6 +77,7 @@ export function createApp(): Hono {
   app.route("/api", ticketTypeRoutes);
   app.route("/api", orgCoverRoutes);
   app.route("/api", orgOrderRoutes);
+  app.route("/api", attendeeRoutes);
   app.route("/api", refundRoutes);
   app.route("/api", publicEventRoutes);
   app.route("/api", publicCoverRoutes);
