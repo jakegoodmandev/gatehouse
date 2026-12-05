@@ -154,6 +154,8 @@ describe("attendee list", () => {
     expect(byUnderscore.items.map((t) => t.holder_name)).toEqual(["snake_case"]);
     expect(byWildcard.items.map((t) => t.holder_email)).toEqual([percent.buyer.email]);
     expect(byBackslash.items.map((t) => t.holder_name)).toEqual(["back\\slash"]);
+    const nul = await listAttendees(sale.orgId, sale.eventId, sale.owner.token, "?q=%00");
+    expect(nul.status).toBe(400);
     expect(underscore.tickets).toHaveLength(1);
   });
 

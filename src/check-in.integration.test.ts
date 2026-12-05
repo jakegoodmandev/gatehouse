@@ -119,6 +119,21 @@ describe("check-in", () => {
     expect(response.body).toMatchObject({ error: { code: "not_found" } });
   });
 
+  it("gives 404 for an empty or huge code and 400 for a NUL byte", async () => {
+    const sale = await paidTickets();
+    const scan = (code: string) => checkIn(sale.orgId, sale.eventId, sale.owner.token, { code });
+
+    const [empty, huge, nul] = await Promise.all([
+      scan(""),
+      scan("A".repeat(100_000)),
+      scan("a\u0000b"),
+    ]);
+
+    expect(empty.status).toBe(404);
+    expect(huge.status).toBe(404);
+    expect(nul.status).toBe(400);
+  });
+
   it("gives 404 for a ticket of another event in the same org", async () => {
     const sale = await paidTickets();
     const otherEvent = await publishedEvent(sale.orgId, sale.owner.token);
