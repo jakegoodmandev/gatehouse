@@ -86,6 +86,14 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **The Event Scope seam exists before Teams do.** `requireMember` resolves `c.var.eventScope` once per request, org routes find events only through `orgEvent()` → `findEventInScope`, and org lists add `coveredEventsCondition`. `getOrgEvent` is gone, so a route can't bypass the seam. Until #25, every Member covers every event, Owners lead everywhere and Staff lead nowhere, so "sees everything" never means "leads everything".
 - **The public routes ignore any `Authorization` header**, so a member sees drafts only through the org routes. `?org=` with an unknown or malformed slug gives an empty list.
 
+## Cover images
+
+- **Covers are stored in Postgres** (`event_covers`, one row per Event, `bytea`), so they persist across restarts and `down -v` clears them with everything else. The events row only carries `has_cover`.
+- **`cover_url` is the relative path `/api/events/{id}/cover`**, the same for every upload. It is set as soon as a cover is uploaded, even on a draft, but the image is served only while the Event is published; otherwise it is 404. Responses carry `Cache-Control: no-cache` so a replaced cover is never served stale.
+- **The 5 MB limit applies to the file, not the request.** The body is read as a stream and abandoned with 413 once it passes 5,242,880 bytes plus 64 KiB of multipart framing, or at once when `Content-Length` already says so. A file of exactly 5,242,880 bytes is accepted.
+- **Type detection reads magic bytes only**: PNG's 8-byte signature or JPEG's `FF D8 FF`. An empty file or anything else is 400 `unsupported_media_type`. A body that isn't `multipart/form-data`, can't be parsed, or has no file in `file` is 400 `validation_error`.
+- **Uploads check 404 → 413/400 → 409.** A cancelled Event's cover is frozen: a valid upload gets 409 `event_cancelled`, like PATCH. The upload locks the event row, so it can't race cancellation.
+
 ## Webhooks
 
 - **A URL blocked at delivery time is a failed attempt.** It's recorded with `status_code: null` and follows the normal backoff, up to 5 attempts.
