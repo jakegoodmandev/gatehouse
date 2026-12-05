@@ -44,9 +44,15 @@ How Gatehouse was built: one human reviewing every PR, one orchestrator agent, a
 
 ## Addendum A: Teams
 
-Addendum A arrived partway through the day. The orchestrator started a grilling session (`/grill-with-docs`) in its own worktree, which produced the verbatim `SPEC-ADDENDUM-A.md`, the "Teams" section of `GLOSSARY.md`, the "Teams (Addendum A)" section of `DECISIONS.md` and [ADR 0003](docs/adr/0003-event-scope.md) (PR #23). It then filed tickets 18 to 21 (Teams, team scope on Events, Lead refunds, Lead Webhooks) and appended an "Addendum A changes" section to every open ticket the addendum affected, then told the running implementers.
+Addendum A arrived partway through the day. The orchestrator started a grilling session (`/grill-with-docs`) in its own worktree, which produced the verbatim `SPEC-ADDENDUM-A.md`, the "Teams" section of `GLOSSARY.md`, the "Teams (Addendum A)" section of `DECISIONS.md` and [ADR 0003](docs/adr/0003-event-scope.md) (PR #23). It then filed tickets 18 to 21 (issues #24 to #27: Teams, team scope on Events, Lead refunds, Lead Webhooks) and appended an "Addendum A changes" section to every open ticket the addendum affected, then told the running implementers.
 
-The key design move was to add the Event Scope seam (`findEventInScope`, scope resolved in `requireMember`) to ticket 05 before Teams existed, so later tickets were written against the seam and Teams only had to fill in the real scope functions.
+The key design move was to add the Event Scope seam (`findEventInScope`, scope resolved in `requireMember`) to ticket 05 (issue #6) before Teams existed, so later tickets were written against the seam and Teams only had to fill in the real scope functions. That seam came out of a review of the first Addendum A plan, which had each ticket add its own scope checks; the correction is commit `ede1bfe` in PR #23, recorded as a revised "Addendum A changes" section on the affected tickets.
+
+## Docs at the end of the day
+
+The docs ticket (17, issue #18) started early, against `main` plus the open PRs. Its final pass ran once every feature had merged or was in spec check: three read-only audit subagents each checked part of `DECISIONS.md`, `GLOSSARY.md` and the ADRs against the code, and reported each stale claim with the file and line that contradicted it. The implementer then corrected the docs, so they describe the code as shipped, not as planned.
+
+Ticket numbers (`NN:` in issue and PR titles) are the order from `/to-tickets`. GitHub issue numbers differ, because PRs share the same counter.
 
 ## Claude Code → OpenCode
 
