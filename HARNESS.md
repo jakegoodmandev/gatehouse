@@ -64,7 +64,12 @@ The day started on Claude Code: the orchestrator and implementers were Claude Co
 
 ## OpenCode → Claude Code
 
-At about 15:57 ET, once every ticket had merged and the Claude allowance had reset, the OpenCode orchestrator wrote [`docs/agents/handoff-claude.md`](docs/agents/handoff-claude.md), and a fresh Claude Code orchestrator finished the submission: it confirmed the final check of `main`, closed issue #1, and rendered the transcripts (that packaging session itself is not included).
+At about 15:57 ET, once every ticket had merged and the Claude allowance had reset, the OpenCode orchestrator wrote [`docs/agents/handoff-claude.md`](docs/agents/handoff-claude.md), and a fresh Claude Code orchestrator finished the submission: it confirmed the final check of `main`, closed issue #1, and rendered the transcripts (its own transcript is included, with some parts omitted).
+
+Before submitting, it ran two last checks that mimic the graders:
+
+- **Fresh clone:** clone the public repo into an empty folder and run plain `docker compose up`. `GET /api/health` answered in 3.3 s, against a 60 s limit.
+- **Blind spec probe:** a subagent that was allowed to read only `SPEC.md` and `SPEC-ADDENDUM-A.md`, never the code or tests, wrote about 600 black-box checks against that stack. They covered status and error codes, check precedence, cross-tenant 404s, malformed input, pagination, every business rule, webhooks (including signatures, retries and blocking private addresses), Teams, and concurrency. It found no real mismatches. This is the closest stand-in for the hidden suite, because it tests an independent reading of the spec rather than ours.
 
 ## Rex
 

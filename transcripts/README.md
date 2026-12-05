@@ -8,12 +8,15 @@ Every agent conversation from the day (2026-12-05), rendered as Markdown by [`sc
 
 | Where | What |
 | --- | --- |
+| `claude-code/orchestrator/` | Claude Code orchestrator (`main` session) from the start of the day until about 13:45 ET and its subagents (spec checks, research), plus the final session (`final-orchestrator.md`) that packaged these files and ran the blind spec probe. Parts of the final session are omitted for privacy. |
 | `claude-code/implementers/NN-*/` | One Claude Code implementer per ticket worktree (`/work-ticket`), with its subagents |
 | `opencode/01-orchestrator/` | OpenCode orchestrator from about 13:45 to 15:57 ET, with its subagents (spec checks, PR watchers, final smoke test) |
 | `opencode/NN-<ticket>/` | OpenCode implementer sessions, with their subagents |
 
 ## Files
 
+- [Claude Code · orchestrator · final-orchestrator](claude-code/orchestrator/final-orchestrator.md)
+- [Claude Code subagent · final-orchestrator · blind spec conformance probe](claude-code/orchestrator/final-orchestrator-subagents/01-ab1833c1.md)
 - [Claude Code · orchestrator · session-3d504ff6](claude-code/orchestrator/session-3d504ff6.md)
 - [Claude Code subagent · orchestrator · <fork-boilerplate> You are a worker fork. The transcript above is the ](claude-code/orchestrator/session-3d504ff6-subagents/01-a36e6c99.md)
 - [Claude Code subagent · orchestrator · You are reviewing the planning docs of a hackathon project, "Gatehouse](claude-code/orchestrator/session-3d504ff6-subagents/02-af217b14.md)
