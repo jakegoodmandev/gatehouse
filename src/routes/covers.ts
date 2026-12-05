@@ -17,7 +17,7 @@ orgCoverRoutes.put("/orgs/:orgId/events/:eventId/cover", async (c) => {
   if (!contentType) {
     throw new ApiError("unsupported_media_type", "Covers must be PNG or JPEG images.");
   }
-  const result = await saveCover(c.var.orgId, event.id, contentType, bytes);
+  const result = await saveCover(c.var.orgId, c.var.user.id, event.id, contentType, bytes);
   if (!result.ok) {
     if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
     throw new ApiError("event_cancelled", "This event is cancelled.");

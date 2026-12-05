@@ -1,5 +1,6 @@
 import type { CoverContentType } from "./image-type.ts";
 import { db } from "../../db/client.ts";
+import { coveredEventsCondition, lockEventScope } from "../events/scope.ts";
 
 /** Largest cover accepted: 5 MB (5,242,880 bytes). */
 export const MAX_COVER_BYTES = 5_242_880;
@@ -13,18 +14,23 @@ export type SaveCoverResult =
   { ok: true; cover_url: string } | { ok: false; code: "not_found" | "event_cancelled" };
 
 /**
- * Stores an Event's cover, replacing any earlier one. The event row is locked, so the
- * upload can't interleave with cancellation: a cancelled Event's cover is frozen.
+ * Stores an Event's cover on behalf of `actorId`, who must Cover it, replacing any earlier
+ * one. The event row is locked, so the upload can't interleave with cancellation: a
+ * cancelled Event's cover is frozen. `lockEventScope` keeps it in step with moves.
  */
 export async function saveCover(
   orgId: string,
+  actorId: string,
   eventId: string,
   contentType: CoverContentType,
   bytes: Uint8Array,
 ): Promise<SaveCoverResult> {
   return db().begin(async (tx): Promise<SaveCoverResult> => {
+    const scope = await lockEventScope(tx, orgId, actorId);
     const [event] = await tx<{ status: string }[]>`
-      SELECT status FROM events WHERE id = ${eventId} AND org_id = ${orgId} FOR UPDATE`;
+      SELECT status FROM events
+      WHERE id = ${eventId} AND org_id = ${orgId} ${coveredEventsCondition(tx, scope)}
+      FOR UPDATE`;
     if (!event) return { ok: false, code: "not_found" };
     if (event.status === "cancelled") return { ok: false, code: "event_cancelled" };
     await tx`

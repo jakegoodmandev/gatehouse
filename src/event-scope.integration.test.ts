@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
+import { coverForm, pngBytes, uploadCover } from "./test/covers.ts";
 import {
   createdEventId,
   createdTicketTypeId,
@@ -130,8 +131,24 @@ describe("Event Scope", () => {
       api(`${base}/cancel`, { method: "POST", ...authed(token) }),
       api(`${base}/ticket-types`, jsonRequest("POST", validTicketType, token)),
       api(`${base}/ticket-types/${sportsTicketType}`, jsonRequest("PATCH", { name: "X" }, token)),
+      uploadCover(orgId, events.sports, token, coverForm(pngBytes())),
     ]);
-    expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404, 404, 404]);
+    expect(responses.map((response) => response.status)).toEqual([
+      404, 404, 404, 404, 404, 404, 404,
+    ]);
+  });
+
+  it("lets Scoped Staff upload a cover only to events they Cover", async () => {
+    const { orgId, events, people } = await torontoOrg();
+    const upload = (eventId: string) =>
+      uploadCover(orgId, eventId, people.music.token, coverForm(pngBytes()));
+    expect((await upload(events.music)).status).toBe(200);
+    expect((await upload(events.none)).status).toBe(200);
+    for (const hidden of [events.toronto, events.sports]) {
+      const response = await upload(hidden);
+      expect(response.status).toBe(404);
+      expect(response.body).toMatchObject({ error: { code: "not_found" } });
+    }
   });
 
   it("restores full access when Staff leave their last team", async () => {
