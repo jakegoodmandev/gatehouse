@@ -9,6 +9,7 @@ import { authRoutes } from "./routes/auth.ts";
 import { orgCoverRoutes, publicCoverRoutes } from "./routes/covers.ts";
 import { orgEventRoutes } from "./routes/events.ts";
 import { healthRoutes } from "./routes/health.ts";
+import { orderRoutes } from "./routes/orders.ts";
 import { orgRoutes } from "./routes/orgs.ts";
 import { publicEventRoutes } from "./routes/public-events.ts";
 import { ticketTypeRoutes } from "./routes/ticket-types.ts";
@@ -71,6 +72,7 @@ export function createApp(): Hono {
   app.route("/api", orgCoverRoutes);
   app.route("/api", publicEventRoutes);
   app.route("/api", publicCoverRoutes);
+  app.route("/api", orderRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));
 
