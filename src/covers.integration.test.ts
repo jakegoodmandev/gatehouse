@@ -61,6 +61,11 @@ describe("PUT /api/orgs/{orgId}/events/{eventId}/cover", () => {
       expect(response.status).toBe(400);
       expect(response.body).toMatchObject({ error: { code: "unsupported_media_type" } });
     }
+    // A text field named `file` is the file too, and its bytes aren't an image.
+    const textField = new FormData();
+    textField.append("file", "not a file");
+    const text = await uploadCover(orgId, eventId, owner.token, textField);
+    expect(text.body).toMatchObject({ error: { code: "unsupported_media_type" } });
     const event = await api(`/api/orgs/${orgId}/events/${eventId}`, authed(owner.token));
     expect(event.body).toMatchObject({ event: { cover_url: null } });
   });
@@ -116,6 +121,34 @@ describe("PUT /api/orgs/{orgId}/events/{eventId}/cover", () => {
     expect(sent).toBeLessThan(150);
   });
 
+  it("accepts a file part without a filename, keeping its bytes intact", async () => {
+    const { orgId, owner } = await orgWithOwner();
+    const { eventId } = await publishedEvent(orgId, owner.token);
+    // Every byte value, so any text decoding would corrupt it.
+    const png = pngBytes(2048);
+    const boundary = "----no-filename";
+    const body = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"\r\n\r\n`,
+      ),
+      png,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const response = await api(coverPath(orgId, eventId), {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${owner.token}`,
+        "content-type": `multipart/form-data; boundary="${boundary}"`,
+      },
+      body,
+    });
+    expect(response.status).toBe(200);
+    const served = await fetchCover(eventId);
+    expect(served.contentType).toBe("image/png");
+    expect(served.bytes).toEqual(png);
+  });
+
   it("replaces the previous cover", async () => {
     const { orgId, owner } = await orgWithOwner();
     const { eventId } = await publishedEvent(orgId, owner.token);
@@ -130,10 +163,7 @@ describe("PUT /api/orgs/{orgId}/events/{eventId}/cover", () => {
   it("gives 400 validation_error without a multipart body or a file field", async () => {
     const { orgId, owner } = await orgWithOwner();
     const eventId = await createdEventId(orgId, owner.token);
-    const noFile = new FormData();
-    noFile.append("file", "not a file");
     const bodies: RequestInit["body"][] = [
-      noFile,
       coverForm(pngBytes(), { field: "image" }),
       JSON.stringify({ file: "x" }),
       "",

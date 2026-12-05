@@ -1,4 +1,5 @@
 import { ApiError } from "./errors.ts";
+import { multipartBoundary, type MultipartPart, parseMultipart } from "./multipart.ts";
 
 /**
  * Room for the multipart framing around the file: boundaries, part headers and any small
@@ -34,32 +35,34 @@ async function readCapped(request: Request, maxBytes: number): Promise<Uint8Arra
 }
 
 /**
- * The bytes of the `field` file in a `multipart/form-data` body. The body is read as a
- * stream and abandoned with 413 `payload_too_large` once it can't hold a file of at most
- * `maxFileBytes`, so an oversized upload is never buffered whole. A body that isn't
- * multipart, can't be parsed, or has no file in `field` is 400 `validation_error`. Call it
- * only after auth and access checks.
+ * Reads a `multipart/form-data` body as a stream and splits it into parts with their raw
+ * bytes. Reading stops with 413 `payload_too_large` once the body passes `maxBytes`, so an
+ * oversized upload is never buffered whole. A body that isn't multipart or can't be parsed
+ * is 400 `validation_error`. Call it only after auth and access checks.
+ */
+export async function readMultipart(request: Request, maxBytes: number): Promise<MultipartPart[]> {
+  const boundary = multipartBoundary(request.headers.get("content-type") ?? "");
+  if (!boundary) {
+    throw new ApiError("validation_error", "Send the file as multipart/form-data.");
+  }
+  const parts = parseMultipart(await readCapped(request, maxBytes), boundary);
+  if (!parts) throw new ApiError("validation_error", "The multipart body is malformed.");
+  return parts;
+}
+
+/**
+ * The bytes of the `field` part of a `multipart/form-data` upload, with or without a
+ * `filename`. The body may exceed `maxFileBytes` only by the multipart framing; a larger
+ * file is 413 `payload_too_large`. No `field` part is 400 `validation_error`.
  */
 export async function readUploadedFile(
   request: Request,
   field: string,
   maxFileBytes: number,
 ): Promise<Uint8Array> {
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!/^multipart\/form-data\s*;.*boundary=/i.test(contentType)) {
-    throw new ApiError("validation_error", "Send the file as multipart/form-data.");
-  }
-  const body = await readCapped(request, maxFileBytes + MULTIPART_OVERHEAD_BYTES);
-  let form: Awaited<ReturnType<Response["formData"]>>;
-  try {
-    form = await new Response(body, { headers: { "content-type": contentType } }).formData();
-  } catch {
-    throw new ApiError("validation_error", "The multipart body is malformed.");
-  }
-  const file = form.get(field);
-  if (!(file instanceof Blob)) {
-    throw new ApiError("validation_error", `${field}: a file is required.`);
-  }
-  if (file.size > maxFileBytes) throw tooLarge();
-  return new Uint8Array(await file.arrayBuffer());
+  const parts = await readMultipart(request, maxFileBytes + MULTIPART_OVERHEAD_BYTES);
+  const file = parts.find((part) => part.name === field);
+  if (!file) throw new ApiError("validation_error", `${field}: a file is required.`);
+  if (file.data.byteLength > maxFileBytes) throw tooLarge();
+  return file.data;
 }
