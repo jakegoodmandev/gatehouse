@@ -83,3 +83,12 @@ export const localTimeSchema = z.string().transform((value, ctx) => {
   ctx.addIssue({ code: "custom", message: "Use a local time like 2027-03-14T10:00." });
   return z.NEVER;
 });
+
+export const priceCentsSchema = z.number().int().min(0).max(100_000_000);
+export const quantitySchema = z.number().int().min(1).max(1_000_000);
+export const maxPerOrderSchema = z.number().int().min(1).max(1000);
+
+/** A timestamp with `Z` or an offset, returned as UTC ISO with `Z`. */
+export const utcTimestampSchema = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value).toISOString());

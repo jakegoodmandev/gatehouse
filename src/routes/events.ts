@@ -1,15 +1,18 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { MemberEnv } from "../lib/http/require-member.ts";
 import {
+  cancelEvent,
   createEvent,
   getOrgEvent,
   listOrgEvents,
+  publishEvent,
   type ScheduleFailure,
   updateEvent,
 } from "../lib/events/events.ts";
+import { listTicketTypes } from "../lib/events/ticket-types.ts";
 import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
+import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import {
   descriptionSchema,
@@ -47,7 +50,7 @@ orgEventRoutes.get("/orgs/:orgId/events", async (c) => {
 });
 
 /** The `:eventId` Event of this org, or 404. Runs before body validation: 404 → 400. */
-async function orgEvent(orgId: string, rawEventId: string) {
+export async function orgEvent(orgId: string, rawEventId: string) {
   const eventId = parseId(rawEventId);
   const event = eventId ? await getOrgEvent(orgId, eventId) : null;
   if (!event) throw new ApiError("not_found", "Event not found.");
@@ -56,8 +59,7 @@ async function orgEvent(orgId: string, rawEventId: string) {
 
 orgEventRoutes.get("/orgs/:orgId/events/:eventId", async (c) => {
   const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
-  // Ticket types arrive with their own ticket (#6).
-  return c.json({ event, ticket_types: [] });
+  return c.json({ event, ticket_types: await listTicketTypes(event.id) });
 });
 
 const updateEventBody = createEventBody
@@ -74,6 +76,30 @@ orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
       throw new ApiError("event_cancelled", "This event is cancelled.");
     }
     throw scheduleError(result.code);
+  }
+  return c.json({ event: result.event });
+});
+
+orgEventRoutes.post("/orgs/:orgId/events/:eventId/publish", async (c) => {
+  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  const result = await publishEvent(c.var.orgId, event.id);
+  if (!result.ok) {
+    if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
+    if (result.code === "event_cancelled") {
+      throw new ApiError("event_cancelled", "This event is cancelled.");
+    }
+    throw new ApiError("no_ticket_types", "Add a ticket type before publishing.");
+  }
+  return c.json({ event: result.event });
+});
+
+orgEventRoutes.post("/orgs/:orgId/events/:eventId/cancel", async (c) => {
+  const event = await orgEvent(c.var.orgId, c.req.param("eventId"));
+  assertOwner(c);
+  const result = await cancelEvent(c.var.orgId, event.id);
+  if (!result.ok) {
+    if (result.code === "not_found") throw new ApiError("not_found", "Event not found.");
+    throw new ApiError("event_cancelled", "This event is already cancelled.");
   }
   return c.json({ event: result.event });
 });
