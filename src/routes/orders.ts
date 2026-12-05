@@ -5,6 +5,7 @@ import { getPublishedEvent } from "../lib/events/events.ts";
 import { parseJsonBody, readJson } from "../lib/http/body.ts";
 import { ApiError, type ErrorCode } from "../lib/http/errors.ts";
 import { type AuthEnv, requireAuth } from "../lib/http/require-auth.ts";
+import { cancelOrder } from "../lib/orders/cancel-order.ts";
 import {
   createOrder,
   type CreateOrderFailure,
@@ -138,6 +139,19 @@ orderRoutes.post("/orders/:orderId/pay", requireAuth, async (c) => {
     throw new ApiError(code, message);
   }
   return c.json(result.body, 200);
+});
+
+orderRoutes.post("/orders/:orderId/cancel", requireAuth, async (c) => {
+  const orderId = await ownOrderId(c);
+  const result = await cancelOrder(orderId, c.var.user.id);
+  if (!result.ok) {
+    if (result.code === "not_found") throw new ApiError("not_found", "Order not found.");
+    throw new ApiError(
+      "invalid_order_state",
+      "Only a pending order that hasn't expired can be cancelled.",
+    );
+  }
+  return c.json({ order: result.order }, 200);
 });
 
 /** The buyer always sees their order; Members see it if their Event Scope covers it. */

@@ -1,0 +1,4 @@
+- [Hackathon EOD submission](hackathon-eod-submission.md) — package harness + transcripts when user asks at end of 2026-12-05
+- [Stack baseline: fillthemat](stack-baseline-fillthemat.md) — user's preferred Bun/TS/Postgres/Zod/Vitest style
+- [PR review workflow](pr-review-workflow.md) — one branch+PR per ticket; user reviews all, never self-merge
+- [Orchestrator role](orchestrator-role.md) — main session only orchestrates; Rex session per ticket via /work-ticket

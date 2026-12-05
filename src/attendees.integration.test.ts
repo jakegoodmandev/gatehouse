@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
-import { publishedEvent } from "./test/events.ts";
+import { publishedEvent, updateEvent } from "./test/events.ts";
 import { api } from "./test/http.ts";
 import { createdOrderId, GOOD_CARD, oneLine, onSale, orderBody, payOrder } from "./test/orders.ts";
 import { addMember, authed, orgWithOwner } from "./test/orgs.ts";
+import { createdTeamId, joinTeam } from "./test/teams.ts";
 
 const ticketSchema = orderBody.shape.tickets.element;
 const attendeePage = z.object({
@@ -175,5 +176,34 @@ describe("attendee list", () => {
     expect(asBuyer.status).toBe(404);
     expect(viaOtherOrg.status).toBe(404);
     expect(noToken.status).toBe(401);
+  });
+
+  it("hides events outside a Scoped Staff member's teams with 404, check-in included", async () => {
+    const sale = await onSale({ price_cents: 1000 });
+    const { tickets } = await buy(sale, "Ada");
+    const music = await createdTeamId(sale.orgId, sale.owner.token, null, "Music");
+    const sports = await createdTeamId(sale.orgId, sale.owner.token, null, "Sports");
+    const moved = await updateEvent(sale.orgId, sale.eventId, sale.owner.token, {
+      team_id: sports,
+    });
+    expect(moved.status).toBe(200);
+    const staffIn = async (teamId: string) => {
+      const user = await registeredUser("Door");
+      await addMember(sale.orgId, sale.owner.token, { email: user.email, role: "staff" });
+      await joinTeam(sale.orgId, teamId, sale.owner.token, user.id, "member");
+      return user;
+    };
+    const outside = await staffIn(music);
+    const inside = await staffIn(sports);
+    const checkIn = (token: string) =>
+      api(
+        `/api/orgs/${sale.orgId}/events/${sale.eventId}/check-in`,
+        jsonRequest("POST", { code: tickets[0]?.code }, token),
+      );
+
+    expect((await listAttendees(sale.orgId, sale.eventId, outside.token)).status).toBe(404);
+    expect((await checkIn(outside.token)).status).toBe(404);
+    expect((await listAttendees(sale.orgId, sale.eventId, inside.token)).status).toBe(200);
+    expect((await checkIn(inside.token)).status).toBe(200);
   });
 });
