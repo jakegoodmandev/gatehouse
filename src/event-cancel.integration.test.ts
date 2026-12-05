@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { importCsv } from "./test/attendees.ts";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
 import { psql } from "./test/db.ts";
 import { eventAction } from "./test/events.ts";
@@ -37,6 +38,15 @@ const inventoryOf = (ticketTypeId: string) =>
 
 /** An order's status as stored, not as order views show it. */
 const statusOf = (orderId: string) => psql(`SELECT status FROM orders WHERE id = '${orderId}'`);
+
+/** Two Complimentary Tickets of the ticket type named General. */
+const COMPS_CSV =
+  "email,name,ticket_type\ncomp1@example.com,Comp,General\ncomp2@example.com,Comp,General\n";
+
+/** "<comps> <comps not void>" of an event. */
+const compsOf = (eventId: string) =>
+  psql(`SELECT count(*) || ' ' || count(*) FILTER (WHERE status <> 'void') FROM tickets
+    WHERE event_id = '${eventId}' AND order_id IS NULL`);
 
 const waitlistLength = (ticketTypeId: string) =>
   psql(`SELECT count(*) FROM waitlist_entries WHERE ticket_type_id = '${ticketTypeId}'`);
@@ -93,21 +103,14 @@ describe("cancelling an event with paid orders", () => {
   });
 
   it("voids and refunds checked-in tickets and voids comps without a ledger entry, after the start", async () => {
-    const sale = await paidSale({ price_cents: 1200 }, 2);
+    const sale = await paidSale({ name: "General", price_cents: 1200 }, 2);
     const scanned = await api(
       `/api/orgs/${sale.orgId}/events/${sale.eventId}/check-in`,
       jsonRequest("POST", { code: sale.tickets[0]?.code }, sale.owner.token),
     );
     expect(scanned.status).toBe(200);
-    // CSV import isn't built yet; insert the Complimentary Ticket directly.
-    await psql(`
-      WITH comp AS (
-        INSERT INTO tickets (order_id, event_id, ticket_type_id, holder_email, holder_name,
-          code, price_cents)
-        VALUES (NULL, '${sale.eventId}', '${sale.ticketTypeId}', 'comp@example.com', 'Comp',
-          'comp-${sale.eventId}', 0)
-        RETURNING ticket_type_id)
-      UPDATE ticket_types SET sold = sold + 1 WHERE id IN (SELECT ticket_type_id FROM comp)`);
+    const imported = await importCsv(sale.orgId, sale.eventId, sale.owner.token, COMPS_CSV);
+    expect(imported.status).toBe(200);
     await psql(
       `UPDATE events SET starts_at = now() - interval '1 hour' WHERE id = '${sale.eventId}'`,
     );
@@ -117,9 +120,7 @@ describe("cancelling an event with paid orders", () => {
     const { order, tickets } = await orderWithTickets(sale.order.id, sale.buyer.token);
     expect(order.status).toBe("refunded");
     expect(tickets.every((t) => t.status === "void")).toBe(true);
-    expect(await psql(`SELECT status FROM tickets WHERE code = 'comp-${sale.eventId}'`)).toBe(
-      "void",
-    );
+    expect(await compsOf(sale.eventId)).toBe("2 0");
     const { items, summary } = await ledgerOf(sale.orgId, sale.owner.token);
     expect(items.filter((e) => e.type === "refund").map((e) => e.amount_cents)).toEqual([2400]);
     expect(summary).toEqual({ gross_cents: 2400, refunded_cents: 2400, net_cents: 0 });
@@ -259,6 +260,19 @@ describe("cancelling an event while a payment or refund waits on the same rows",
     expect((await ledgerOf(sale.orgId, sale.owner.token)).summary.gross_cents).toBe(0);
   });
 
+  it("refuses a comp import that arrives during the cancel", async () => {
+    const sale = await onSale({ name: "General", quantity: 5 });
+
+    const { cancelled, raced } = await cancelAhead(sale, () =>
+      importCsv(sale.orgId, sale.eventId, sale.owner.token, COMPS_CSV),
+    );
+
+    expect(cancelled.status).toBe(200);
+    expect(raced.status).toBe(409);
+    expect(await compsOf(sale.eventId)).toBe("0 0");
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+
   it("refuses a refund that arrives during the cancel, and the cancel refunds everything", async () => {
     const sale = await paidSale({ price_cents: 1000 }, 2);
 
@@ -334,6 +348,27 @@ describe("cancelling an event under concurrency", () => {
       }
     }
     expect(await waitlistLength(sale.ticketTypeId)).toBe("0");
+    expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
+  });
+
+  it("voids every comp an import racing it commits, and later imports get 409", async () => {
+    const sale = await onSale({ name: "General", quantity: 50 });
+
+    const [cancelled, ...imports] = await Promise.all([
+      cancel(sale),
+      ...Array.from({ length: 6 }, () =>
+        importCsv(sale.orgId, sale.eventId, sale.owner.token, COMPS_CSV),
+      ),
+    ]);
+
+    expect(cancelled?.status).toBe(200);
+    for (const response of imports) {
+      if (response.status === 200) continue;
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ error: { code: "event_cancelled" } });
+    }
+    const committed = imports.filter((r) => r.status === 200).length;
+    expect(await compsOf(sale.eventId)).toBe(`${committed * 2} 0`);
     expect(await inventoryOf(sale.ticketTypeId)).toBe("0/0");
   });
 
