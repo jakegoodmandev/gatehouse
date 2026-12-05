@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { jsonRequest, registeredUser } from "./test/auth.ts";
-import { eventAction, publishedEvent } from "./test/events.ts";
+import { publishedEvent } from "./test/events.ts";
 import { api } from "./test/http.ts";
 import {
   createdOrderId,
@@ -14,6 +15,8 @@ import {
 import { addMember, orgWithOwner } from "./test/orgs.ts";
 import { canDeliver, startReceiver } from "./test/receiver.ts";
 import { createWebhook } from "./test/webhooks.ts";
+
+const ticketBody = z.object({ ticket: orderBody.shape.tickets.element });
 
 const checkIn = (orgId: string, eventId: string, token: string, body: unknown) =>
   api(`/api/orgs/${orgId}/events/${eventId}/check-in`, jsonRequest("POST", body, token));
@@ -48,14 +51,14 @@ describe("check-in", () => {
     });
 
     expect(response.status).toBe(200);
-    const body = response.body as { ticket: Record<string, unknown> };
+    const body = ticketBody.parse(response.body);
     expect(body.ticket).toMatchObject({
       id: ticket.id,
       code: ticket.code,
       status: "checked_in",
       holder_email: sale.buyer.email,
     });
-    const checkedInAt = String(body.ticket.checked_in_at);
+    const checkedInAt = body.ticket.checked_in_at ?? "";
     expect(checkedInAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/);
     expect(Date.parse(checkedInAt)).toBeGreaterThanOrEqual(before - 5_000);
   });
@@ -74,7 +77,7 @@ describe("check-in", () => {
     const ticket = orderBody.parse(order.body).tickets.find((t) => t.id === id);
     expect(ticket).toMatchObject({
       status: "checked_in",
-      checked_in_at: (firstScan.body as { ticket: { checked_in_at: string } }).ticket.checked_in_at,
+      checked_in_at: ticketBody.parse(firstScan.body).ticket.checked_in_at,
     });
   });
 
@@ -88,8 +91,9 @@ describe("check-in", () => {
       ),
     );
 
-    const statuses = scans.map((scan) => scan.status).sort();
-    expect(statuses).toEqual([200, ...Array<number>(9).fill(409)]);
+    const statuses = scans.map((scan) => scan.status);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+    expect(statuses.filter((status) => status === 409)).toHaveLength(9);
   });
 
   it("checks in each ticket of an order separately", async () => {
@@ -128,20 +132,8 @@ describe("check-in", () => {
     expect(orderBody.parse(order.body).tickets[0]?.status).toBe("valid");
   });
 
-  // TODO(#14, #13): voiding needs event cancellation's cascade or refunds, which aren't
-  // merged on this branch yet. Enable once either lands.
-  it.skip("gives 409 ticket_void for a void ticket", async () => {
-    const sale = await paidTickets();
-    const cancelled = await eventAction(sale.orgId, sale.eventId, "cancel", sale.owner.token);
-    expect(cancelled.status).toBe(200);
-
-    const response = await checkIn(sale.orgId, sale.eventId, sale.owner.token, {
-      code: first(sale.tickets).code,
-    });
-
-    expect(response.status).toBe(409);
-    expect(response.body).toMatchObject({ error: { code: "ticket_void" } });
-  });
+  // 409 `ticket_void` is tested with refunds (#11) and event cancellation (#14), which are
+  // the only ways to void a Ticket and aren't on this branch.
 
   it("lets staff check in", async () => {
     const sale = await paidTickets();
