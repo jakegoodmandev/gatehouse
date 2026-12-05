@@ -52,7 +52,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Cancel checks run 401 → 404 → 403 → 409 (`invalid_order_state`)** and return `200 {order}`, without tickets (a pending order has none). Cancelling locks the order row before its ticket types, the same lock order as payment, so a cancel racing a payment or another cancel settles one way. A free order is `paid` at creation, so cancelling it is 409.
 - **Tickets are inserted in batches of 5,000** in the order's transaction, so the largest order the limits allow (100 lines × 1000 units) stays under Postgres's 65,535-parameter limit.
 - **`/me/tickets` lists tickets in every status** (`valid`, `checked_in`, `void`) for every org, matched on the caller's lowercase email. `/me/orders` lists the caller's orders in every status. Org order lists include pending and expired orders too.
-- **Orders carry their event's `org_id`.** A `BEFORE INSERT` trigger copies it from the event, so every insert path fills it and the org order list pages off `(org_id, created_at, id)` instead of joining every order to its event. Events never change org. The column has no foreign key: one would share-lock the org row on every order insert, which pushed order p95 past 2 s under load.
+- **Orders carry their event's `org_id`.** A `BEFORE INSERT` trigger copies it from the event, so every insert path fills it and the org order list pages off `(org_id, created_at, id)` instead of joining every order to its event. Events never change org. The column has no foreign key, since the event's already covers deletes and one would share-lock the org row on every order insert. The schema drops it from volumes that got it earlier.
 
 ## Refunds and ledger
 
