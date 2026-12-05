@@ -1,14 +1,27 @@
 # Inventory is enforced by the database
 
-Overselling is the most expensive bug in scoring, and the tests hit order creation concurrently. Each **Ticket Type** therefore keeps `sold` and `held` counters, and claiming units is a single conditional statement, `UPDATE … SET held = held + n WHERE sold + held + n <= quantity`, run for every **Order Item** in one transaction. If any item updates zero rows, the transaction rolls back and the response is `sold_out`. Every **Release**, payment and **Refund** changes the counters in the same transaction as the status change that causes it, so the counters can't drift from the rows.
+Overselling is the most expensive bug in scoring, and the tests hit order creation concurrently. Each **Ticket Type** therefore keeps two counters, `sold` (**Tickets** that aren't **Void**, **Complimentary Tickets** included) and `held` (units in **Holds**), and these counters are what enforce inventory. Claiming units is one conditional statement per **Order Item**, `UPDATE … SET held = held + n WHERE sold + held + n <= quantity`. All items are claimed in one transaction, and if any claim updates zero rows, the transaction rolls back with `sold_out`.
+
+The counters change only in the same transaction as the status change that justifies them:
+
+| Change | `held` | `sold` |
+| --- | --- | --- |
+| Order created (or Promotion) | + n | |
+| Order paid | − n | + n |
+| Order cancelled or expired (Release) | − n | |
+| Ticket refunded or voided by event cancellation | | − 1 |
+| Complimentary import | | + n |
+
+A free order goes straight to `sold`. Quantity edits check `quantity >= sold + held` (`quantity_below_sold`).
+
+**Expiry before claims.** The `held` counter doesn't drop by itself when `expires_at` passes. Order creation, joining the waitlist and ticket type reads therefore first expire that ticket type's overdue pending orders, in the same transaction and before claiming. A background sweeper does the same for ticket types nobody is reading. So the counter equals the glossary's Hold whenever it's used for a decision.
 
 ## Considered Options
 
-- **Lock the ticket type row with `SELECT … FOR UPDATE`, count tickets and held units, then insert.** Correct, but it scans on every order and makes concurrent buyers wait on the lock longer.
+- **No counters: lock the ticket type row with `SELECT … FOR UPDATE`, then count tickets and unexpired pending items.** Correct, and expiry would be automatic, but every claim runs aggregate queries while holding the lock. The conditional `UPDATE` also locks the row, but only for one statement.
 - **SERIALIZABLE transactions with retries.** Correct, but under 50 concurrent buyers the retry storms threaten the p95 latency target.
 
 ## Consequences
 
-Holds that expire must give back their `held` units in a transaction. A sweeper does this, and request paths also expire overdue orders on demand, so an order past `expires_at` never blocks inventory.
-
-A **Release** and the **Promotion** it triggers happen in the same transaction: the released unit moves straight from the old Order to the promoted one and never sits as available stock, so a concurrent buyer can't take it. Multi-item orders update their Ticket Types in ascending id order, so two concurrent orders can't deadlock.
+- A **Release** and the **Promotion** it triggers happen in one transaction. The unit goes from the old **Order**'s Hold straight to the promoted Order's Hold and is never available to a concurrent buyer.
+- Multi-item orders claim Ticket Types in ascending id order, so two concurrent orders can't deadlock.
