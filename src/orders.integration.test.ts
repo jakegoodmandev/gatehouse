@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { registeredUser } from "./test/auth.ts";
 import { createdEventId, createdTicketTypeId, eventAction } from "./test/events.ts";
 import { createOrder, onSale, orderBody, remainingOf } from "./test/orders.ts";
 
@@ -143,5 +144,52 @@ describe("POST /events/{eventId}/orders", () => {
     expect(errorCode(response.body)).toBe("sold_out");
     expect(await remainingOf(eventId, plenty)).toBe(10);
     expect(await remainingOf(eventId, scarce)).toBe(2);
+  });
+
+  it("creates a $0 order as paid with its tickets issued", async () => {
+    const { eventId, ticketTypeId, buyer } = await onSale({ price_cents: 0, quantity: 5 });
+    const response = await createOrder(eventId, buyer.token, {
+      items: [{ ticket_type_id: ticketTypeId, quantity: 2 }],
+    });
+    expect(response.status).toBe(201);
+    const { order, tickets } = orderBody.parse(response.body);
+    expect(order).toMatchObject({ status: "paid", total_cents: 0 });
+    expect(tickets).toHaveLength(2);
+    for (const ticket of tickets) {
+      expect(ticket).toMatchObject({
+        ticket_type_id: ticketTypeId,
+        holder_email: buyer.email,
+        status: "valid",
+        price_cents: 0,
+      });
+      // At least 128 bits of randomness.
+      expect(ticket.code.length).toBeGreaterThanOrEqual(22);
+    }
+    expect(new Set(tickets.map((t) => t.code)).size).toBe(2);
+    expect(await remainingOf(eventId, ticketTypeId)).toBe(3);
+  });
+
+  it("never oversells when buyers race for the last units", async () => {
+    const { eventId, ticketTypeId } = await onSale({ quantity: 10, max_per_order: 3 });
+    const buyers = await Promise.all(Array.from({ length: 30 }, () => registeredUser("Racer")));
+    const responses = await Promise.all(
+      buyers.map((buyer, i) =>
+        createOrder(eventId, buyer.token, {
+          items: [{ ticket_type_id: ticketTypeId, quantity: (i % 3) + 1 }],
+        }),
+      ),
+    );
+    const statuses = responses.map((r) => r.status);
+    expect(statuses.every((s) => s === 201 || s === 409)).toBe(true);
+    for (const r of responses.filter((r) => r.status === 409)) {
+      expect(errorCode(r.body)).toBe("sold_out");
+    }
+    const held = responses
+      .filter((r) => r.status === 201)
+      .reduce((sum, r) => sum + (orderBody.parse(r.body).order.items[0]?.quantity ?? 0), 0);
+    expect(held).toBeLessThanOrEqual(10);
+    expect(await remainingOf(eventId, ticketTypeId)).toBe(10 - held);
+    // Every unit gets claimed: a 409 means fewer units were left than that buyer wanted.
+    expect(held).toBeGreaterThanOrEqual(8);
   });
 });
