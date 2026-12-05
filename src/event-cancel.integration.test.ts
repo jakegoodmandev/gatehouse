@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { registeredUser } from "./test/auth.ts";
+import { jsonRequest, registeredUser } from "./test/auth.ts";
 import { psql } from "./test/db.ts";
 import { eventAction } from "./test/events.ts";
+import { api } from "./test/http.ts";
 import {
   cancelOrder,
   createdOrderId,
@@ -89,9 +90,12 @@ describe("cancelling an event with paid orders", () => {
 
   it("voids and refunds checked-in tickets and voids comps without a ledger entry, after the start", async () => {
     const sale = await paidSale({ price_cents: 1200 }, 2);
-    const [checkedIn] = idsOf(sale.tickets);
-    // Check-in and CSV import aren't built yet; set up their rows directly.
-    await psql(`UPDATE tickets SET status = 'checked_in' WHERE id = '${checkedIn}'`);
+    const scanned = await api(
+      `/api/orgs/${sale.orgId}/events/${sale.eventId}/check-in`,
+      jsonRequest("POST", { code: sale.tickets[0]?.code }, sale.owner.token),
+    );
+    expect(scanned.status).toBe(200);
+    // CSV import isn't built yet; insert the Complimentary Ticket directly.
     await psql(`
       WITH comp AS (
         INSERT INTO tickets (order_id, event_id, ticket_type_id, holder_email, holder_name,
@@ -193,23 +197,23 @@ describe.runIf(canDeliver)("event cancellation webhooks", () => {
   });
 });
 
-describe("cancelling an event while a payment or refund waits on the same rows", () => {
-  // The cancel goes first and waits on the ticket type; then the other request starts. If it
-  // could lock the order before the event, it would wait on the ticket type too while
-  // holding the order the cancel needs next: a deadlock once the type is free.
-  async function cancelAhead(
-    sale: Awaited<ReturnType<typeof onSale>>,
-    other: () => Promise<{ status: number }>,
-  ) {
-    const lock = await holdRowLock("ticket_types", sale.ticketTypeId, 1.5);
-    const cancelling = cancel(sale);
-    await Bun.sleep(400);
-    const racing = other();
-    const [cancelled, raced] = await Promise.all([cancelling, racing]);
-    await lock.released;
-    return { cancelled, raced };
-  }
+// The cancel goes first and waits on the ticket type; then the other request starts. If it
+// could lock the order before the event, it would wait on the ticket type too while
+// holding the order the cancel needs next: a deadlock once the type is free.
+async function cancelAhead(
+  sale: Awaited<ReturnType<typeof onSale>>,
+  other: () => Promise<{ status: number }>,
+) {
+  const lock = await holdRowLock("ticket_types", sale.ticketTypeId, 1.5);
+  const cancelling = cancel(sale);
+  await Bun.sleep(400);
+  const racing = other();
+  const [cancelled, raced] = await Promise.all([cancelling, racing]);
+  await lock.released;
+  return { cancelled, raced };
+}
 
+describe("cancelling an event while a payment or refund waits on the same rows", () => {
   it("refuses a payment that arrives during the cancel", async () => {
     const sale = await onSale({ price_cents: 1000, quantity: 5 });
     const orderId = await createdOrderId(
