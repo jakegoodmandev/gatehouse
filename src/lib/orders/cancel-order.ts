@@ -18,6 +18,8 @@ export type CancelOrderResult =
  *    still shows pending, is 409 `invalid_order_state`.
  * 3. Each item's units leave `held`, with ticket types locked in id order after the order,
  *    the same lock order as payment (see `expire_overdue_orders`).
+ * 4. Each of those ticket types promotes from its Waitlist (`promote_from_waitlist`), so the
+ *    released units go to the line before they go back on sale.
  */
 export async function cancelOrder(orderId: string, buyerId: string): Promise<CancelOrderResult> {
   return db().begin(async (tx): Promise<CancelOrderResult> => {
@@ -34,12 +36,16 @@ export async function cancelOrder(orderId: string, buyerId: string): Promise<Can
     const items = await tx<OrderItem[]>`
       SELECT ticket_type_id, quantity, unit_price_cents FROM order_items
       WHERE order_id = ${orderId} ORDER BY position`;
-    for (const item of items.toSorted((a, b) => (a.ticket_type_id < b.ticket_type_id ? -1 : 1))) {
+    const byType = items.toSorted((a, b) => (a.ticket_type_id < b.ticket_type_id ? -1 : 1));
+    for (const item of byType) {
       const released = await tx`
         UPDATE ticket_types SET held = held - ${item.quantity}, updated_at = now()
         WHERE id = ${item.ticket_type_id} AND held >= ${item.quantity}
         RETURNING id`;
       if (released.length !== 1) throw new Error("held units missing for a pending order");
+    }
+    for (const item of byType) {
+      await tx`SELECT promote_from_waitlist(${item.ticket_type_id})`;
     }
 
     return { ok: true, order: toOrder(orderRow, items) };
