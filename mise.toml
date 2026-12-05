@@ -1,2 +1,4 @@
+# Dev tooling only: `bun lint` (used by `bun run verify`) exists only in canary builds.
+# The Docker image runs the app on stable Bun.
 [tools]
 "github:oven-sh/bun" = "canary"

@@ -1,6 +1,9 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-/** Every error code the spec allows, by HTTP status. */
+/**
+ * Every error code the spec allows, by HTTP status, plus `internal_error` for unexpected
+ * 500s (the spec lists no 500 code; see DECISIONS.md). Lib code never throws it.
+ */
 export const ERROR_STATUS = {
   validation_error: 400,
   invalid_local_time: 400,
