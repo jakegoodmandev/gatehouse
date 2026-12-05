@@ -46,6 +46,13 @@ describe("team_id on events", () => {
   });
 });
 
+/** A one-row attendee import as the multipart `file` field. */
+const attendeeForm = () => {
+  const form = new FormData();
+  form.append("file", new Blob(["email,name,ticket_type\na@x.com,A,General\n"]), "a.csv");
+  return form;
+};
+
 const eventPage = z.object({ items: z.array(z.object({ id: z.string() }).loose()) });
 
 /**
@@ -139,10 +146,14 @@ describe("Event Scope", () => {
       api(`${base}/ticket-types`, jsonRequest("POST", validTicketType, token)),
       api(`${base}/ticket-types/${sportsTicketType}`, jsonRequest("PATCH", { name: "X" }, token)),
       uploadCover(orgId, events.sports, token, coverForm(pngBytes())),
+      api(`${base}/attendees/import`, { method: "POST", ...authed(token), body: attendeeForm() }),
+      api(`${base}/attendees.csv`, authed(token)),
     ]);
     expect(responses.map((response) => response.status)).toEqual([
-      404, 404, 404, 404, 404, 404, 404,
+      404, 404, 404, 404, 404, 404, 404, 404, 404,
     ]);
+    const inScope = `/api/orgs/${orgId}/events/${events.music}`;
+    expect((await api(`${inScope}/attendees.csv`, authed(token))).status).toBe(200);
   });
 
   it("lets Scoped Staff upload a cover only to events they Cover", async () => {
