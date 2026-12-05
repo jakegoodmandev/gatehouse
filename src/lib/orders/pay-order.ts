@@ -30,7 +30,9 @@ export const approvedCard = (cardNumber: string) =>
 /**
  * Pays a pending Order in one transaction:
  *
- * 1. Locks the order row, so concurrent payments of one order run one at a time.
+ * 1. Locks the order's event for share, so an Event cancellation waits for the payment (or
+ *    the payment for it), then the order row, so concurrent payments of one order run one
+ *    at a time.
  * 2. Then, in separate statements (Postgres may evaluate a statement's expressions before
  *    waiting for a row lock, so the deadline is only read once the lock is held): the order
  *    must be `pending`, not past `expires_at` by `clock_timestamp()`, and its event still
@@ -46,11 +48,13 @@ export const approvedCard = (cardNumber: string) =>
  */
 export async function payOrder(input: PayOrderInput): Promise<PayOrderResult> {
   return db().begin(async (tx): Promise<PayOrderResult> => {
-    const [locked] = await tx`
-      SELECT 1 FROM orders
-      WHERE id = ${input.orderId} AND user_id = ${input.buyer.id}
-      FOR UPDATE`;
-    if (!locked) return { ok: false, code: "not_found" };
+    // The event before the order, in a statement of its own: see `cancelEvent`.
+    const [event] = await tx`
+      SELECT e.id FROM orders o JOIN events e ON e.id = o.event_id
+      WHERE o.id = ${input.orderId} AND o.user_id = ${input.buyer.id}
+      FOR SHARE OF e`;
+    if (!event) return { ok: false, code: "not_found" };
+    await tx`SELECT 1 FROM orders WHERE id = ${input.orderId} FOR UPDATE`;
 
     const [current] = await tx<{ status: string; overdue: boolean; event_status: string }[]>`
       SELECT o.status, o.expires_at <= clock_timestamp() AS overdue, e.status AS event_status

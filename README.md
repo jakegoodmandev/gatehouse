@@ -81,11 +81,11 @@ The scoring punishes overselling, double payment, double check-in and an unbalan
 - **The ledger is append-only.** Rows are never updated or deleted, and the summary is computed from them.
 - **Holds expire without a cron dependency.** Every claim and waitlist join first expires that Event's overdue Orders in the same transaction, and Ticket Type reads do it just before reading. A 1-second sweeper handles everything else, so its timing never decides correctness.
 - **Every Release promotes from the Waitlist in the same transaction** (except Event cancellation, which clears the line), so a released unit goes straight to the next person in line and is never visible to a concurrent buyer.
-- **Locks are taken in one order: Event, then Ticket Types by id, then Orders, then Tickets** ([ADR 0004](docs/adr/0004-event-lock-first.md)). Pay, refund and order cancel share-lock the Event row first, so they queue behind an Event cancellation instead of deadlocking with it.
+- **Writes to an Event's Orders or Tickets lock the Event row first**, in a statement of their own ([ADR 0004](docs/adr/0004-event-lock-first.md)). Order creation, payment, order cancel, refunds, Waitlist joins and Ticket Type writes take it `FOR SHARE`, so they still run in parallel with each other. Event cancellation takes it `FOR NO KEY UPDATE`, then Ticket Types in id order, then Orders, then Tickets, so it never meets a payment or refund halfway and can't deadlock with them or the expiry sweep.
 
 ### Event cancellation
 
-Cancelling an Event runs the whole cascade in one transaction: it clears the Waitlist (nobody is promoted), cancels pending Orders and releases their holds, and refunds each paid Order in full with one refund ledger entry per Order (0 for free Orders). Every Ticket becomes Void, checked-in ones included. Complimentary Tickets are voided with no ledger entry. Each refund fires `order.refunded`, then one `event.cancelled` fires. Refunds and cancellation share the same write path (`writeRefund`), so the ledger stays balanced either way.
+Cancelling an Event (draft, published or already started) runs the whole cascade in one transaction. It clears the Waitlist first (nobody is promoted), marks overdue pending Orders `expired` and the other pending Orders `cancelled`, releasing their holds, and refunds the remaining Tickets of each paid or partly refunded Order, with one refund ledger entry per Order (0 cents for free Orders). Every Ticket becomes Void, checked-in ones included. Complimentary Tickets are voided with no ledger entry. Each refund fires `order.refunded`, then one `event.cancelled` fires. Refunds and cancellation share the same write path (`writeRefund`), so the ledger stays balanced either way.
 
 ### Webhooks
 
