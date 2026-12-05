@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rex kill *)",
+      "Bash(git worktree remove *)",
+      "Bash(git branch -D *)",
+      "Bash(git push origin --delete *)",
+      "Bash(git push -q origin --delete *)"
+    ]
+  }
+}
