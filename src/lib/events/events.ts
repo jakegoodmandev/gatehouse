@@ -1,5 +1,6 @@
 import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
+import { coverUrl } from "../covers/covers.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 import { toUtc } from "./local-time.ts";
 import { coveredEventsCondition, type EventScope } from "./scope.ts";
@@ -33,6 +34,7 @@ type EventRow = {
   starts_at: Date;
   ends_at: Date;
   status: EventStatus;
+  has_cover: boolean;
   created_at: Date;
 };
 
@@ -47,6 +49,7 @@ const EVENT_COLUMNS = [
   "starts_at",
   "ends_at",
   "status",
+  "has_cover",
   "created_at",
 ] as const;
 
@@ -62,7 +65,7 @@ function toEvent(row: EventRow): Event {
     starts_at: row.starts_at.toISOString(),
     ends_at: row.ends_at.toISOString(),
     status: row.status,
-    cover_url: null,
+    cover_url: row.has_cover ? coverUrl(row.id) : null,
     created_at: row.created_at.toISOString(),
   };
 }
