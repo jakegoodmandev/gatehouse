@@ -9,8 +9,9 @@ import { refundAccess, refundOrder, type RefundOrderFailure } from "../lib/refun
 import { parseId } from "../lib/validation.ts";
 
 /**
- * Refund and ledger routes, under `/orgs/:orgId`. Owners (and, with Teams, Leads of the
- * order's event) only. Auth and the Member check are mounted in src/app.ts.
+ * Refund and ledger routes, under `/orgs/:orgId`. Owners and Leads only: a Lead refunds
+ * orders of events they Lead and reads only those events' ledger entries. Auth and the
+ * Member check are mounted in src/app.ts.
  */
 export const refundRoutes = new Hono<MemberEnv>();
 
@@ -22,6 +23,7 @@ const refundBody = z.object({ ticket_ids: z.array(z.string().max(64)) });
 
 const FAILURES: Record<RefundOrderFailure, [ErrorCode, string]> = {
   not_found: ["not_found", "Order not found."],
+  forbidden: ["forbidden", "Only owners and leads of the order's event can refund."],
   validation_error: ["validation_error", "Every ticket must be a ticket of this order."],
   invalid_order_state: [
     "invalid_order_state",
@@ -41,8 +43,7 @@ refundRoutes.post("/orgs/:orgId/orders/:orderId/refunds", async (c) => {
   if (!orderId || !access || access === "not_found") {
     throw new ApiError("not_found", "Order not found.");
   }
-  if (access === "forbidden")
-    throw new ApiError("forbidden", "Only owners and leads of this event can refund.");
+  if (access === "forbidden") throw new ApiError(...FAILURES.forbidden);
   const key = c.req.header("idempotency-key");
   if (key === undefined || !IDEMPOTENCY_KEY.test(key)) {
     throw new ApiError(
