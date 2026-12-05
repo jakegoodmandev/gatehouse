@@ -52,6 +52,7 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **Cancel checks run 401 → 404 → 403 → 409 (`invalid_order_state`)** and return `200 {order}`, without tickets (a pending order has none). Cancelling locks the order row before its ticket types, the same lock order as payment, so a cancel racing a payment or another cancel settles one way. A free order is `paid` at creation, so cancelling it is 409.
 - **Tickets are inserted in batches of 5,000** in the order's transaction, so the largest order the limits allow (100 lines × 1000 units) stays under Postgres's 65,535-parameter limit.
 - **`/me/tickets` lists tickets in every status** (`valid`, `checked_in`, `void`) for every org, matched on the caller's lowercase email. `/me/orders` lists the caller's orders in every status. Org order lists include pending and expired orders too.
+- **Orders carry their event's `org_id`.** A `BEFORE INSERT` trigger copies it from the event, so every insert path fills it and the org order list pages off `(org_id, created_at, id)` instead of joining every order to its event. Events never change org.
 
 ## Refunds and ledger
 
@@ -160,3 +161,8 @@ Judgment calls where the spec is silent. Vocabulary follows `GLOSSARY.md`.
 - **The scope functions return NULL for "every team".** `covered_team_ids` and `led_team_ids` return the expanded Subtrees as a `uuid[]`, or NULL for every team (an Owner, or Unscoped Staff for `covered`); a non-Member gets an empty array. Events with no team are added by the callers, since everyone Covers them and nobody Leads them.
 - **Event create and PATCH judge `team_id` again with a locked scope.** The route checks with the request's scope first, so 403 comes before 400. The write then takes the team-tree lock (shared) and the caller's `org_members` row (for share), reads the scope again, and only then locks the event. A concurrent team move, Team Membership change or event move can't let a Lead move an event they no longer lead, or let Staff create one on a team they no longer Cover. Publish, cancel and ticket type writes do the same: they look the event up again with the locked scope, so an event moved out of the caller's scope mid-request is 404.
 - **A non-string `team_id` on events is 400 for anyone.** Unlike team bodies, any Member may create and edit events, so there is no 403 to put first.
+
+## Hardening
+
+- **Every response gets Hono's secure headers** (`nosniff`, frame and referrer policies), mainly for uploaded covers. `Cross-Origin-Resource-Policy` is left off so other sites can still embed public covers.
+- **The load test lives in `scripts/load-test.ts`.** It seeds through the API (100 events, 10k tickets, 5k payments) and drives 50 clients at the scored routes, failing if any p95 reaches 500 ms or any request errors.
