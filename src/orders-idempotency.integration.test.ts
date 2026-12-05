@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
-import { createOrder, newKey, onSale, orderBody, remainingOf } from "./test/orders.ts";
-
-const errorCode = (body: unknown) => (body as { error: { code: string } }).error.code;
+import {
+  createOrder,
+  newKey,
+  oneLine,
+  onSale,
+  orderBody,
+  pair,
+  remainingOf,
+} from "./test/orders.ts";
 
 describe("order Idempotency-Key", () => {
   it.each([
@@ -19,7 +25,7 @@ describe("order Idempotency-Key", () => {
       key,
     );
     expect(response.status).toBe(400);
-    expect(errorCode(response.body)).toBe("validation_error");
+    expect(response.body).toMatchObject({ error: { code: "validation_error" } });
     expect(await remainingOf(eventId, ticketTypeId)).toBe(100);
   });
 
@@ -32,7 +38,7 @@ describe("order Idempotency-Key", () => {
 
   it("replays the original response for the same body, however its lines are split", async () => {
     const { eventId, ticketTypeIds, buyer } = await onSale({}, {});
-    const [a, b] = ticketTypeIds as [string, string];
+    const [a, b] = pair(ticketTypeIds);
     const key = newKey();
     const first = await createOrder(
       eventId,
@@ -65,28 +71,28 @@ describe("order Idempotency-Key", () => {
     const first = await onSale();
     const second = await onSale();
     const key = newKey();
-    const line = (id: string, quantity = 1) => ({ items: [{ ticket_type_id: id, quantity }] });
     expect(
-      (await createOrder(first.eventId, first.buyer.token, line(first.ticketTypeId), key)).status,
+      (await createOrder(first.eventId, first.buyer.token, oneLine(first.ticketTypeId), key))
+        .status,
     ).toBe(201);
 
     const changed = await createOrder(
       first.eventId,
       first.buyer.token,
-      line(first.ticketTypeId, 2),
+      oneLine(first.ticketTypeId, 2),
       key,
     );
     expect(changed.status).toBe(409);
-    expect(errorCode(changed.body)).toBe("idempotency_conflict");
+    expect(changed.body).toMatchObject({ error: { code: "idempotency_conflict" } });
 
     const otherEvent = await createOrder(
       second.eventId,
       first.buyer.token,
-      line(second.ticketTypeId),
+      oneLine(second.ticketTypeId),
       key,
     );
     expect(otherEvent.status).toBe(409);
-    expect(errorCode(otherEvent.body)).toBe("idempotency_conflict");
+    expect(otherEvent.body).toMatchObject({ error: { code: "idempotency_conflict" } });
     expect(await remainingOf(first.eventId, first.ticketTypeId)).toBe(99);
     expect(await remainingOf(second.eventId, second.ticketTypeId)).toBe(100);
   });
@@ -111,7 +117,7 @@ describe("order Idempotency-Key", () => {
       { items: [{ ticket_type_id: ticketTypeId, quantity: 3 }] },
       key,
     );
-    expect(errorCode(failed.body)).toBe("sold_out");
+    expect(failed.body).toMatchObject({ error: { code: "sold_out" } });
     const retried = await createOrder(
       eventId,
       buyer.token,

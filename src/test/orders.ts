@@ -7,6 +7,11 @@ import { orgWithOwner } from "./orgs.ts";
 
 export type OrderLine = { ticket_type_id: string; quantity: number };
 
+/** An order body with one line. */
+export const oneLine = (ticketTypeId: string, quantity = 1) => ({
+  items: [{ ticket_type_id: ticketTypeId, quantity }],
+});
+
 /** A fresh Idempotency-Key. */
 export const newKey = () => `key-${randomUUID()}`;
 
@@ -83,4 +88,11 @@ export async function onSale(...ticketTypes: object[]) {
   const [ticketTypeId] = ticketTypeIds;
   if (!ticketTypeId) throw new Error("no ticket type");
   return { owner, orgId, eventId, ticketTypeId, ticketTypeIds, buyer };
+}
+
+/** The first two ticket type ids of a sale with at least two. */
+export function pair(ids: readonly string[]): [string, string] {
+  const [first, second] = ids;
+  if (!first || !second) throw new Error("expected two ticket types");
+  return [first, second];
 }

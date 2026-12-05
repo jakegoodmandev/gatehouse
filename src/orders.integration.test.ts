@@ -2,9 +2,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
 import { createdEventId, createdTicketTypeId, eventAction } from "./test/events.ts";
-import { createOrder, onSale, orderBody, remainingOf } from "./test/orders.ts";
+import { createOrder, oneLine, onSale, orderBody, pair, remainingOf } from "./test/orders.ts";
 
-const errorCode = (body: unknown) => (body as { error: { code: string } }).error.code;
 const hourFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
 describe("POST /events/{eventId}/orders", () => {
@@ -47,13 +46,12 @@ describe("POST /events/{eventId}/orders", () => {
     const { owner, orgId, eventId, ticketTypeId, buyer } = await onSale();
     const draftId = await createdEventId(orgId, owner.token);
     const draftType = await createdTicketTypeId(orgId, draftId, owner.token);
-    const line = (id: string) => ({ items: [{ ticket_type_id: id, quantity: 1 }] });
 
-    expect((await createOrder(draftId, buyer.token, line(draftType))).status).toBe(404);
-    expect((await createOrder(randomUUID(), buyer.token, line(ticketTypeId))).status).toBe(404);
-    expect((await createOrder("not-a-uuid", buyer.token, line(ticketTypeId))).status).toBe(404);
+    expect((await createOrder(draftId, buyer.token, oneLine(draftType))).status).toBe(404);
+    expect((await createOrder(randomUUID(), buyer.token, oneLine(ticketTypeId))).status).toBe(404);
+    expect((await createOrder("not-a-uuid", buyer.token, oneLine(ticketTypeId))).status).toBe(404);
     expect((await eventAction(orgId, eventId, "cancel", owner.token)).status).toBe(200);
-    expect((await createOrder(eventId, buyer.token, line(ticketTypeId))).status).toBe(404);
+    expect((await createOrder(eventId, buyer.token, oneLine(ticketTypeId))).status).toBe(404);
   });
 
   it("rejects a ticket type from another event with 400", async () => {
@@ -63,7 +61,7 @@ describe("POST /events/{eventId}/orders", () => {
       items: [{ ticket_type_id: second.ticketTypeId, quantity: 1 }],
     });
     expect(response.status).toBe(400);
-    expect(errorCode(response.body)).toBe("validation_error");
+    expect(response.body).toMatchObject({ error: { code: "validation_error" } });
   });
 
   it.each([
@@ -77,7 +75,7 @@ describe("POST /events/{eventId}/orders", () => {
     const { eventId, buyer } = await onSale();
     const response = await createOrder(eventId, buyer.token, body);
     expect(response.status).toBe(400);
-    expect(errorCode(response.body)).toBe("validation_error");
+    expect(response.body).toMatchObject({ error: { code: "validation_error" } });
   });
 
   it("sums lines for the same ticket type against max_per_order", async () => {
@@ -90,7 +88,7 @@ describe("POST /events/{eventId}/orders", () => {
     };
     const response = await createOrder(eventId, buyer.token, split);
     expect(response.status).toBe(400);
-    expect(errorCode(response.body)).toBe("max_per_order_exceeded");
+    expect(response.body).toMatchObject({ error: { code: "max_per_order_exceeded" } });
 
     const atLimit = await createOrder(eventId, buyer.token, {
       items: [
@@ -113,7 +111,7 @@ describe("POST /events/{eventId}/orders", () => {
       items: [{ ticket_type_id: ticketTypeId, quantity: 1 }],
     });
     expect(response.status).toBe(409);
-    expect(errorCode(response.body)).toBe("sales_closed");
+    expect(response.body).toMatchObject({ error: { code: "sales_closed" } });
   });
 
   it("is 409 sales_closed once the event has started", async () => {
@@ -128,12 +126,12 @@ describe("POST /events/{eventId}/orders", () => {
       items: [{ ticket_type_id: ticketTypeId, quantity: 1 }],
     });
     expect(response.status).toBe(409);
-    expect(errorCode(response.body)).toBe("sales_closed");
+    expect(response.body).toMatchObject({ error: { code: "sales_closed" } });
   });
 
   it("is 409 sold_out and holds nothing when any item is short", async () => {
     const { eventId, ticketTypeIds, buyer } = await onSale({ quantity: 10 }, { quantity: 2 });
-    const [plenty, scarce] = ticketTypeIds as [string, string];
+    const [plenty, scarce] = pair(ticketTypeIds);
     const response = await createOrder(eventId, buyer.token, {
       items: [
         { ticket_type_id: plenty, quantity: 5 },
@@ -141,7 +139,7 @@ describe("POST /events/{eventId}/orders", () => {
       ],
     });
     expect(response.status).toBe(409);
-    expect(errorCode(response.body)).toBe("sold_out");
+    expect(response.body).toMatchObject({ error: { code: "sold_out" } });
     expect(await remainingOf(eventId, plenty)).toBe(10);
     expect(await remainingOf(eventId, scarce)).toBe(2);
   });
@@ -181,8 +179,8 @@ describe("POST /events/{eventId}/orders", () => {
     );
     const statuses = responses.map((r) => r.status);
     expect(statuses.every((s) => s === 201 || s === 409)).toBe(true);
-    for (const r of responses.filter((r) => r.status === 409)) {
-      expect(errorCode(r.body)).toBe("sold_out");
+    for (const rejected of responses.filter((r) => r.status === 409)) {
+      expect(rejected.body).toMatchObject({ error: { code: "sold_out" } });
     }
     const held = responses
       .filter((r) => r.status === 201)
