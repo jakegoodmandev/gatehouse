@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ApiError, errorBody } from "./lib/http/errors.ts";
+import { authRoutes } from "./routes/auth.ts";
 import { healthRoutes } from "./routes/health.ts";
 
 type DriverError = Error & { code?: unknown };
@@ -17,6 +18,7 @@ export function createApp(): Hono {
   const app = new Hono();
 
   app.route("/api", healthRoutes);
+  app.route("/api", authRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));
 
