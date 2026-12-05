@@ -41,3 +41,10 @@ export const nameSchema = z
   .trim()
   .refine((value) => codePoints(value) >= 1, { message: "Name is required." })
   .refine((value) => codePoints(value) <= 200, { message: "Name must be at most 200 characters." });
+
+/** Org slugs: 3 to 40 lowercase letters, digits and hyphens. Not normalized: `Acme` is rejected. */
+export const slugSchema = z
+  .string()
+  .regex(/^[a-z0-9-]{3,40}$/, "Slug must be 3 to 40 lowercase letters, digits and hyphens.");
+
+export const roleSchema = z.enum(["owner", "staff"]);
