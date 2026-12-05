@@ -1,5 +1,6 @@
 -- Tickets: one per unit of a paid order, or a Complimentary Ticket (no order). `code` is
--- 144 random bits, base64url. `price_cents` is the unit price the order locked in.
+-- 144 random bits, base64url (unique, so check-in finds a Ticket by it). `price_cents` is
+-- the unit price the order locked in.
 CREATE TABLE IF NOT EXISTS tickets (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id uuid REFERENCES orders (id) ON DELETE CASCADE,
@@ -10,6 +11,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   code text NOT NULL UNIQUE,
   price_cents integer NOT NULL CHECK (price_cents >= 0),
   status text NOT NULL DEFAULT 'valid' CHECK (status IN ('valid', 'checked_in', 'void')),
+  -- Set once by check-in. Kept when a checked-in Ticket is later voided.
+  checked_in_at timestamptz CHECK (status <> 'checked_in' OR checked_in_at IS NOT NULL),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
