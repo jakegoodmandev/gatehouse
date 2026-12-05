@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { db } from "../../db/client.ts";
+import { db, type Sql } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 
@@ -63,9 +63,20 @@ export async function createWebhook(
   return { webhook: toWebhook(row), secret };
 }
 
-/** A page of an Organization's Webhooks, oldest first. */
+/**
+ * Whose Webhooks a caller may see and delete: an Owner sees every Webhook of the org, a
+ * Lead only the Lead Webhooks they created, not an Org Webhook they made before being
+ * demoted.
+ */
+export type WebhookViewer = { owner: true } | { owner: false; leadId: string };
+
+const visibleTo = (sql: Sql, viewer: WebhookViewer) =>
+  viewer.owner ? sql`` : sql`AND created_by = ${viewer.leadId} AND kind = 'lead'`;
+
+/** A page of the Webhooks of an Organization that `viewer` sees, oldest first. */
 export async function listWebhooks(
   orgId: string,
+  viewer: WebhookViewer,
   page: PageRequest,
   scope: string,
 ): Promise<Page<Webhook>> {
@@ -73,26 +84,41 @@ export async function listWebhooks(
   const rows = await sql<(WebhookRow & { sort_us: number })[]>`
     SELECT ${sql(WEBHOOK_COLUMNS)}, ${sortKey(sql)}
     FROM webhooks
-    WHERE org_id = ${orgId} ${afterCursor(sql, page.after)}
+    WHERE org_id = ${orgId} ${visibleTo(sql, viewer)} ${afterCursor(sql, page.after)}
     ORDER BY created_at, id
     LIMIT ${page.limit + 1}`;
   const built = buildPage(rows, page.limit, scope);
   return { next_cursor: built.next_cursor, items: built.items.map(toWebhook) };
 }
 
-/** True when the Webhook exists in this Organization. */
-export async function webhookExists(orgId: string, webhookId: string): Promise<boolean> {
-  const [row] = await db()`SELECT 1 FROM webhooks WHERE id = ${webhookId} AND org_id = ${orgId}`;
+/** True when the Webhook exists in this Organization and, if given, `viewer` sees it. */
+export async function webhookExists(
+  orgId: string,
+  webhookId: string,
+  viewer: WebhookViewer = { owner: true },
+): Promise<boolean> {
+  const sql = db();
+  const [row] = await sql`
+    SELECT 1 FROM webhooks
+    WHERE id = ${webhookId} AND org_id = ${orgId} ${visibleTo(sql, viewer)}`;
   return row !== undefined;
 }
 
 /**
- * Deletes a Webhook with its Deliveries and Delivery Attempts. A Delivery being sent right
- * now still finishes its request, but nothing is recorded for it. False if not found.
+ * Deletes a Webhook that `viewer` sees, with its Deliveries and Delivery Attempts. A
+ * Delivery being sent right now still finishes its request, but nothing is recorded for
+ * it. False if not found.
  */
-export async function deleteWebhook(orgId: string, webhookId: string): Promise<boolean> {
-  const deleted = await db()`
-    DELETE FROM webhooks WHERE id = ${webhookId} AND org_id = ${orgId} RETURNING id`;
+export async function deleteWebhook(
+  orgId: string,
+  webhookId: string,
+  viewer: WebhookViewer,
+): Promise<boolean> {
+  const sql = db();
+  const deleted = await sql`
+    DELETE FROM webhooks
+    WHERE id = ${webhookId} AND org_id = ${orgId} ${visibleTo(sql, viewer)}
+    RETURNING id`;
   return deleted.length === 1;
 }
 

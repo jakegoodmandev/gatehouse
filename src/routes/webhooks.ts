@@ -1,8 +1,9 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
+import type { MemberEnv } from "../lib/http/require-member.ts";
 import { readJson } from "../lib/http/body.ts";
 import { ApiError } from "../lib/http/errors.ts";
-import { assertOwner, type MemberEnv } from "../lib/http/require-member.ts";
 import { parsePageQuery } from "../lib/pagination.ts";
 import { parseId } from "../lib/validation.ts";
 import { isRegistrableUrl, MAX_URL_LENGTH, parseWebhookUrl } from "../lib/webhooks/destination.ts";
@@ -13,13 +14,26 @@ import {
   listWebhooks,
   WEBHOOK_EVENT_TYPES,
   webhookExists,
+  type WebhookViewer,
 } from "../lib/webhooks/webhooks.ts";
 
 /**
- * Webhook routes, under `/orgs/:orgId/webhooks`. Owner only. Auth and the Member check are
- * mounted in src/app.ts.
+ * Webhook routes, under `/orgs/:orgId/webhooks`, for Owners and Leads (DECISIONS "Teams").
+ * Auth and the Member check are mounted in src/app.ts.
  */
 export const webhookRoutes = new Hono<MemberEnv>();
+
+/**
+ * The caller as a WebhookViewer, or 403: Owners see every Webhook, Leads (a `lead` Team
+ * Membership, whether or not their teams have Events) their own Lead Webhooks. Other
+ * Staff, Unscoped Staff included, lead nothing.
+ */
+function webhookViewer(c: Context<MemberEnv>): WebhookViewer {
+  if (c.var.role === "owner") return { owner: true };
+  const { led } = c.var.eventScope;
+  if (led !== "all" && led.length > 0) return { owner: false, leadId: c.var.user.id };
+  throw new ApiError("forbidden", "Only owners and team leads can manage webhooks.");
+}
 
 const createWebhookBody = z.object({
   url: z
@@ -34,7 +48,7 @@ const createWebhookBody = z.object({
 });
 
 webhookRoutes.post("/orgs/:orgId/webhooks", async (c) => {
-  assertOwner(c);
+  const viewer = webhookViewer(c);
   const body = await readJson(c.req.raw, createWebhookBody);
   const url = parseWebhookUrl(body.url);
   if (!url || !(await isRegistrableUrl(url))) {
@@ -43,7 +57,7 @@ webhookRoutes.post("/orgs/:orgId/webhooks", async (c) => {
   const created = await createWebhook({
     orgId: c.var.orgId,
     createdBy: c.var.user.id,
-    kind: "org",
+    kind: viewer.owner ? "org" : "lead",
     url: body.url,
     events: body.events,
   });
@@ -51,33 +65,39 @@ webhookRoutes.post("/orgs/:orgId/webhooks", async (c) => {
 });
 
 webhookRoutes.get("/orgs/:orgId/webhooks", async (c) => {
-  assertOwner(c);
-  const scope = `webhooks:${c.var.orgId}`;
+  const viewer = webhookViewer(c);
+  const scope = `webhooks:${c.var.orgId}${viewer.owner ? "" : `:lead:${viewer.leadId}`}`;
   const page = parsePageQuery(c.req.query(), scope);
-  return c.json(await listWebhooks(c.var.orgId, page, scope));
+  return c.json(await listWebhooks(c.var.orgId, viewer, page, scope));
 });
 
-/** The `:webhookId` of this org, or 404. */
-async function targetWebhookId(orgId: string, raw: string): Promise<string> {
-  const webhookId = parseId(raw);
-  if (!webhookId || !(await webhookExists(orgId, webhookId))) {
+/**
+ * The `:webhookId` of this org that the caller sees, with the caller as a viewer. A
+ * Webhook of another org is 404 for anyone, then Staff who lead nothing get 403, then a
+ * Lead gets 404 for any Webhook that isn't one of their Lead Webhooks.
+ */
+async function targetWebhook(c: Context<MemberEnv>) {
+  const webhookId = parseId(c.req.param("webhookId") ?? "");
+  if (!webhookId || !(await webhookExists(c.var.orgId, webhookId))) {
     throw new ApiError("not_found", "Webhook not found.");
   }
-  return webhookId;
+  const viewer = webhookViewer(c);
+  if (!viewer.owner && !(await webhookExists(c.var.orgId, webhookId, viewer))) {
+    throw new ApiError("not_found", "Webhook not found.");
+  }
+  return { webhookId, viewer };
 }
 
 webhookRoutes.delete("/orgs/:orgId/webhooks/:webhookId", async (c) => {
-  const webhookId = await targetWebhookId(c.var.orgId, c.req.param("webhookId"));
-  assertOwner(c);
-  if (!(await deleteWebhook(c.var.orgId, webhookId))) {
+  const { webhookId, viewer } = await targetWebhook(c);
+  if (!(await deleteWebhook(c.var.orgId, webhookId, viewer))) {
     throw new ApiError("not_found", "Webhook not found.");
   }
   return c.body(null, 204);
 });
 
 webhookRoutes.get("/orgs/:orgId/webhooks/:webhookId/deliveries", async (c) => {
-  const webhookId = await targetWebhookId(c.var.orgId, c.req.param("webhookId"));
-  assertOwner(c);
+  const { webhookId } = await targetWebhook(c);
   const scope = `webhook-deliveries:${webhookId}`;
   const page = parsePageQuery(c.req.query(), scope);
   return c.json(await listDeliveryAttempts(webhookId, page, scope));
