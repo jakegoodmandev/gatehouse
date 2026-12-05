@@ -97,7 +97,7 @@ async function lockEventStatus(
 /**
  * True when a sales window, with either end unset, starts before it ends. This only checks
  * the stored bounds; the effective window (sales always close when the event starts) is
- * enforced when orders are created. TODO(#7): `sales_closed` checks there.
+ * enforced when orders are created (`createOrder` in src/lib/orders/create-order.ts).
  */
 function isSalesWindowValid(start: string | Date | null, end: string | Date | null): boolean {
   return start === null || end === null || new Date(start) < new Date(end);
