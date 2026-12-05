@@ -2,7 +2,13 @@ import { db } from "../../db/client.ts";
 import { afterCursor, sortKey } from "../../db/pagination.ts";
 import { buildPage, type Page, type PageRequest } from "../pagination.ts";
 import { toUtc } from "./local-time.ts";
-import { coveredEventsCondition, coversTeam, type EventScope, mayMoveEvent } from "./scope.ts";
+import {
+  coveredEventsCondition,
+  coversTeam,
+  type EventScope,
+  lockEventScope,
+  mayMoveEvent,
+} from "./scope.ts";
 
 export type EventStatus = "draft" | "published" | "cancelled";
 
@@ -98,36 +104,50 @@ export type CreateEventInput = Schedule & {
 };
 
 export type CreateEventResult =
-  { ok: true; event: Event } | { ok: false; code: ScheduleFailure | "team_not_found" };
+  | { ok: true; event: Event }
+  | { ok: false; code: ScheduleFailure | "forbidden" | "team_not_found" };
 
 const FOREIGN_KEY_VIOLATION = "23503";
 
 /** True for the events team foreign key failing: the team was deleted meanwhile. */
 function isMissingTeam(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === FOREIGN_KEY_VIOLATION;
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === FOREIGN_KEY_VIOLATION &&
+    "constraint_name" in error &&
+    error.constraint_name === "events_team_fkey"
+  );
 }
 
 /**
- * Creates a draft Event in an Organization. A team deleted while the event is being created
- * on it trips the foreign key and is `team_not_found`, as if it had never existed.
+ * Creates a draft Event in an Organization on behalf of `actorId`, who must Cover
+ * `team_id`. Their Event Scope is read under `lockEventScope`, so it can't change before
+ * the insert commits. A team deleted meanwhile is `team_not_found`, as if it had never
+ * existed.
  */
 export async function createEvent(
   orgId: string,
+  actorId: string,
   input: CreateEventInput,
 ): Promise<CreateEventResult> {
   const resolved = resolveSchedule(input);
   if (!resolved.ok) return resolved;
   const s = resolved.schedule;
-  const sql = db();
   try {
-    const [row] = await sql<EventRow[]>`
-      INSERT INTO events (org_id, title, description, timezone,
-        starts_at_local, ends_at_local, starts_at, ends_at, team_id)
-      VALUES (${orgId}, ${input.title}, ${input.description}, ${s.timezone},
-        ${s.starts_at_local}, ${s.ends_at_local}, ${s.starts_at}, ${s.ends_at}, ${input.team_id})
-      RETURNING ${sql(EVENT_COLUMNS)}`;
-    if (!row) throw new Error("event insert returned no row");
-    return { ok: true, event: toEvent(row) };
+    return await db().begin(async (tx): Promise<CreateEventResult> => {
+      const scope = await lockEventScope(tx, orgId, actorId);
+      if (!coversTeam(scope, input.team_id)) return { ok: false, code: "forbidden" };
+      const [row] = await tx<EventRow[]>`
+        INSERT INTO events (org_id, title, description, timezone,
+          starts_at_local, ends_at_local, starts_at, ends_at, team_id)
+        VALUES (${orgId}, ${input.title}, ${input.description}, ${s.timezone},
+          ${s.starts_at_local}, ${s.ends_at_local}, ${s.starts_at}, ${s.ends_at},
+          ${input.team_id})
+        RETURNING ${tx(EVENT_COLUMNS)}`;
+      if (!row) throw new Error("event insert returned no row");
+      return { ok: true, event: toEvent(row) };
+    });
   } catch (error) {
     if (isMissingTeam(error)) return { ok: false, code: "team_not_found" };
     throw error;
@@ -182,21 +202,23 @@ export type UpdateEventResult =
     };
 
 /**
- * Changes only the fields given, on behalf of a caller with this Event Scope. The schedule
- * is re-resolved from the merged local times and zone, so changing only `timezone` re-reads
- * the stored local times (and can hit a DST gap). The row is locked so concurrent edits of
- * each end can't leave ends before starts, and so scope and the right to move the event to
- * `team_id` are judged against its team as it is now. A team deleted while the event moves
- * onto it trips the foreign key and is `team_not_found`.
+ * Changes only the fields given, on behalf of `actorId`. The schedule is re-resolved from
+ * the merged local times and zone, so changing only `timezone` re-reads the stored local
+ * times (and can hit a DST gap). The actor's Event Scope is read under `lockEventScope` and
+ * the row is locked, so concurrent edits of each end can't leave ends before starts, and
+ * scope and the right to move the event to `team_id` are judged against the tree, the
+ * actor's memberships and the event's team as they are now. A team deleted while the event
+ * moves onto it trips the foreign key and is `team_not_found`.
  */
 export async function updateEvent(
-  scope: EventScope,
   orgId: string,
+  actorId: string,
   eventId: string,
   input: UpdateEventInput,
 ): Promise<UpdateEventResult> {
   try {
     return await db().begin(async (tx): Promise<UpdateEventResult> => {
+      const scope = await lockEventScope(tx, orgId, actorId);
       const [current] = await tx<EventRow[]>`
         SELECT ${tx(EVENT_COLUMNS)} FROM events
         WHERE id = ${eventId} AND org_id = ${orgId}

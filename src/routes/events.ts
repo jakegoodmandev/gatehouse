@@ -49,6 +49,9 @@ async function teamField(c: Context<MemberEnv>, value: unknown): Promise<string 
   return teamId;
 }
 
+const createForbidden = () =>
+  new ApiError("forbidden", "You can only create events for teams you cover.");
+
 const createEventBody = z.object({
   title: titleSchema,
   description: descriptionSchema.default(""),
@@ -62,12 +65,13 @@ orgEventRoutes.post("/orgs/:orgId/events", async (c) => {
   // team_id is judged first: an unknown team is 404 and one the caller doesn't Cover is
   // 403, both before the other fields' 400.
   const teamId = await teamField(c, raw.team_id ?? null);
-  if (teamId !== null && !coversTeam(c.var.eventScope, teamId)) {
-    throw new ApiError("forbidden", "You can only create events for teams you cover.");
-  }
+  if (!coversTeam(c.var.eventScope, teamId)) throw createForbidden();
   const body = validateBody(createEventBody, raw);
-  const result = await createEvent(c.var.orgId, { ...body, team_id: teamId });
-  if (!result.ok) throw eventError(result.code);
+  const result = await createEvent(c.var.orgId, c.var.user.id, { ...body, team_id: teamId });
+  if (!result.ok) {
+    if (result.code === "forbidden") throw createForbidden();
+    throw eventError(result.code);
+  }
   return c.json({ event: result.event }, 201);
 });
 
@@ -108,7 +112,7 @@ orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
     throw moveForbidden();
   }
   const body = validateBody(updateEventBody, raw);
-  const result = await updateEvent(c.var.eventScope, c.var.orgId, event.id, {
+  const result = await updateEvent(c.var.orgId, c.var.user.id, event.id, {
     ...body,
     team_id: teamId,
   });

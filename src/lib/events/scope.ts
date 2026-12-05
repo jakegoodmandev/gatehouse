@@ -1,5 +1,6 @@
-import type { PendingQuery, Row } from "postgres";
+import type { PendingQuery, Row, TransactionSql } from "postgres";
 import { db, type Sql } from "../../db/client.ts";
+import { lockTeamTree } from "../teams/teams.ts";
 
 /**
  * The Event Scope seam (ADR 0003). Every org route that takes an event finds it through
@@ -18,6 +19,19 @@ export type TeamIds = "all" | readonly string[];
  */
 export type EventScope = { covered: TeamIds; led: TeamIds };
 
+/** Reads a user's Event Scope with `sql`, a connection or a transaction. */
+async function readEventScope(
+  sql: Sql | TransactionSql,
+  orgId: string,
+  userId: string,
+): Promise<EventScope> {
+  const [row] = await sql<{ covered: string[] | null; led: string[] | null }[]>`
+    SELECT covered_team_ids(${orgId}, ${userId}) AS covered,
+      led_team_ids(${orgId}, ${userId}) AS led`;
+  if (!row) throw new Error("scope query returned no row");
+  return { covered: row.covered ?? "all", led: row.led ?? "all" };
+}
+
 /**
  * A user's Event Scope in an org. Owners cover and lead every team; Unscoped Staff cover
  * every team and lead none; Scoped Staff cover the subtrees of their teams and lead the
@@ -25,11 +39,23 @@ export type EventScope = { covered: TeamIds; led: TeamIds };
  * Resolved once per request by `requireMember`, and from an order's org outside `/orgs`.
  */
 export async function resolveEventScope(orgId: string, userId: string): Promise<EventScope> {
-  const [row] = await db()<{ covered: string[] | null; led: string[] | null }[]>`
-    SELECT covered_team_ids(${orgId}, ${userId}) AS covered,
-      led_team_ids(${orgId}, ${userId}) AS led`;
-  if (!row) throw new Error("scope query returned no row");
-  return { covered: row.covered ?? "all", led: row.led ?? "all" };
+  return readEventScope(db(), orgId, userId);
+}
+
+/**
+ * The user's Event Scope, held still for the rest of `tx`: the team tree is locked shared
+ * (tree changes wait) and the user's org membership row for share (role and Team
+ * Membership changes for them wait). Call it before locking any event row, the same order
+ * team changes take, so the two can't deadlock.
+ */
+export async function lockEventScope(
+  tx: TransactionSql,
+  orgId: string,
+  userId: string,
+): Promise<EventScope> {
+  await lockTeamTree(tx, orgId, true);
+  await tx`SELECT 1 FROM org_members WHERE org_id = ${orgId} AND user_id = ${userId} FOR SHARE`;
+  return readEventScope(tx, orgId, userId);
 }
 
 /**
