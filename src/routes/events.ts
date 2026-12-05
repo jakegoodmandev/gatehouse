@@ -81,5 +81,5 @@ orgEventRoutes.patch("/orgs/:orgId/events/:eventId", async (c) => {
 function scheduleError(code: ScheduleFailure): ApiError {
   return code === "invalid_local_time"
     ? new ApiError("invalid_local_time", "This local time doesn't exist in the event's time zone.")
-    : new ApiError("validation_error", "ends_at must be after starts_at.");
+    : new ApiError("validation_error", "ends_at_local must be after starts_at_local.");
 }

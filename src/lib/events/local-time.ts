@@ -3,13 +3,16 @@
  * Pure helpers: no I/O.
  */
 
+/** Name-shaped: `UTC`, `America/Port-au-Prince`, `Etc/GMT+5`. Starts with a letter, no `:` or `[`. */
+const ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/;
+
 /** The zone's canonical spelling (`america/toronto` → `America/Toronto`), or null if unknown. */
 export function parseTimezone(value: string): string | null {
+  // Temporal also accepts offsets (`+05:00`) and ISO date-time strings (`…T00:00Z`,
+  // `…[Europe/Paris]`) as zones; the spec asks for IANA names only, so check the shape first.
+  if (!ZONE_NAME.test(value)) return null;
   try {
-    const zone = Temporal.Now.zonedDateTimeISO(value).timeZoneId;
-    // Temporal also accepts fixed offsets (`+05:00`, or a time string carrying one, like
-    // `T10:00+05:00`); the spec asks for IANA names only.
-    return /^[+-]/.test(zone) ? null : zone;
+    return Temporal.Now.zonedDateTimeISO(value).timeZoneId;
   } catch {
     return null;
   }

@@ -6,14 +6,22 @@ describe("parseTimezone", () => {
     expect(parseTimezone("America/Toronto")).toBe("America/Toronto");
     expect(parseTimezone("america/toronto")).toBe("America/Toronto");
     expect(parseTimezone("UTC")).toBe("UTC");
+    expect(parseTimezone("Etc/GMT+5")).toBe("Etc/GMT+5");
+    expect(parseTimezone("America/Port-au-Prince")).toBe("America/Port-au-Prince");
   });
 
-  it.each(["Nope/Zone", "", "+05:00", "-04:00", "EST5EDT/x", "T10:00+05:00"])(
-    "rejects %j",
-    (zone) => {
-      expect(parseTimezone(zone)).toBeNull();
-    },
-  );
+  it.each([
+    "Nope/Zone",
+    "",
+    "+05:00",
+    "-04:00",
+    "EST5EDT/x",
+    "T10:00+05:00",
+    "2027-01-01T00:00Z",
+    "2027-01-01T00:00[Europe/Paris]",
+  ])("rejects %j", (zone) => {
+    expect(parseTimezone(zone)).toBeNull();
+  });
 });
 
 describe("parseLocalTime", () => {
