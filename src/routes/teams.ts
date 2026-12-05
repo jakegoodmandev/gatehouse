@@ -59,7 +59,7 @@ const nameField = (value: unknown): string | null => {
 };
 
 /**
- * Runs `parse`, but when it fails with 400 and the caller couldn't manage any team here
+ * Runs `parse`, but when it fails with 400 or 413 and the caller couldn't manage any team here
  * anyway, answers 403 instead, keeping 403 before 400 for bodies too broken to judge.
  */
 async function forbiddenBeforeInvalid<T>(
@@ -72,7 +72,7 @@ async function forbiddenBeforeInvalid<T>(
   } catch (error) {
     if (
       error instanceof ApiError &&
-      error.code === "validation_error" &&
+      (error.code === "validation_error" || error.code === "payload_too_large") &&
       !(await mightManageTeams(c.var.orgId, c.var.user.id, teamId))
     ) {
       throw TEAM_ERRORS.forbidden();

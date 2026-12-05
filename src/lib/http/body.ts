@@ -24,6 +24,44 @@ async function readCapped(request: Request): Promise<string> {
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
+export type JsonBodyResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+
+function checkBody<Schema extends z.ZodType>(
+  schema: Schema,
+  raw: unknown,
+): JsonBodyResult<z.output<Schema>> {
+  const result = schema.safeParse(raw);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue && issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+    const message = `${where}${issue?.message ?? "Invalid input."}`;
+    return { ok: false, error: new ApiError("validation_error", message) };
+  }
+  return { ok: true, data: result.data };
+}
+
+/**
+ * Like `readJson`, but returns a malformed or invalid body as a result instead of
+ * throwing it, for routes that can still answer before the 400 applies (an idempotent
+ * replay). A body over 1 MiB still throws 413.
+ */
+export async function parseJsonBody<Schema extends z.ZodType>(
+  request: Request,
+  schema: Schema,
+): Promise<JsonBodyResult<z.output<Schema>>> {
+  const text = await readCapped(request);
+  let raw: unknown;
+  try {
+    raw = text.trim() === "" ? undefined : JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      error: new ApiError("validation_error", "Request body must be valid JSON."),
+    };
+  }
+  return checkBody(schema, raw);
+}
+
 /**
  * Parses a request body as JSON and validates it. Malformed JSON and schema failures
  * both become 400 `validation_error`; bodies over 1 MiB become 413. Call it only after
@@ -33,14 +71,9 @@ export async function readJson<Schema extends z.ZodType>(
   request: Request,
   schema: Schema,
 ): Promise<z.output<Schema>> {
-  const text = await readCapped(request);
-  let raw: unknown;
-  try {
-    raw = text.trim() === "" ? undefined : JSON.parse(text);
-  } catch {
-    throw new ApiError("validation_error", "Request body must be valid JSON.");
-  }
-  return validateBody(schema, raw);
+  const result = await parseJsonBody(request, schema);
+  if (!result.ok) throw result.error;
+  return result.data;
 }
 
 /**
@@ -51,11 +84,7 @@ export function validateBody<Schema extends z.ZodType>(
   schema: Schema,
   raw: unknown,
 ): z.output<Schema> {
-  const result = schema.safeParse(raw);
-  if (!result.success) {
-    const issue = result.error.issues[0];
-    const where = issue && issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
-    throw new ApiError("validation_error", `${where}${issue?.message ?? "Invalid input."}`);
-  }
+  const result = checkBody(schema, raw);
+  if (!result.ok) throw result.error;
   return result.data;
 }

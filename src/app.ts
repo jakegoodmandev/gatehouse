@@ -8,6 +8,7 @@ import { requireMember } from "./lib/http/require-member.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { orgEventRoutes } from "./routes/events.ts";
 import { healthRoutes } from "./routes/health.ts";
+import { orderRoutes } from "./routes/orders.ts";
 import { orgRoutes } from "./routes/orgs.ts";
 import { publicEventRoutes } from "./routes/public-events.ts";
 import { teamRoutes } from "./routes/teams.ts";
@@ -69,6 +70,7 @@ export function createApp(): Hono {
   app.route("/api", orgEventRoutes);
   app.route("/api", ticketTypeRoutes);
   app.route("/api", publicEventRoutes);
+  app.route("/api", orderRoutes);
   app.route("/api", teamRoutes);
 
   app.notFound((c) => c.json(errorBody("not_found", "Route not found."), 404));

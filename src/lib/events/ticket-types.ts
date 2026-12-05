@@ -59,9 +59,16 @@ function toTicketType(row: TicketTypeRow): TicketType {
   };
 }
 
-/** An Event's Ticket Types, oldest first. */
+/** An Event's Ticket Types, oldest first, with overdue holds released (ADR 0001). */
 export async function listTicketTypes(eventId: string): Promise<TicketType[]> {
   const sql = db();
+  // Only when there is something to expire, so reads usually take no locks. The check
+  // uses the partial index on pending orders.
+  await sql`
+    SELECT expire_overdue_orders(${eventId})
+    WHERE EXISTS (
+      SELECT 1 FROM orders
+      WHERE event_id = ${eventId} AND status = 'pending' AND expires_at <= now())`;
   const rows = await sql<TicketTypeRow[]>`
     SELECT ${sql(TICKET_TYPE_COLUMNS)} FROM ticket_types
     WHERE event_id = ${eventId}
@@ -103,7 +110,7 @@ async function lockEventStatus(
 /**
  * True when a sales window, with either end unset, starts before it ends. This only checks
  * the stored bounds; the effective window (sales always close when the event starts) is
- * enforced when orders are created. TODO(#7): `sales_closed` checks there.
+ * enforced when orders are created (`createOrder` in src/lib/orders/create-order.ts).
  */
 function isSalesWindowValid(start: string | Date | null, end: string | Date | null): boolean {
   return start === null || end === null || new Date(start) < new Date(end);
@@ -159,8 +166,9 @@ export type UpdateTicketTypeResult =
     };
 
 /**
- * Changes only the fields given. The row is locked, and the new quantity is applied only
- * if it still covers `sold + held` (the table's CHECK backs this up).
+ * Changes only the fields given. Overdue holds are released and the row is locked first,
+ * and the new quantity is applied only if it still covers `sold + held` (the table's
+ * CHECK backs this up).
  */
 export async function updateTicketType(
   orgId: string,
@@ -172,6 +180,9 @@ export async function updateTicketType(
   return db().begin(async (tx): Promise<UpdateTicketTypeResult> => {
     const status = await lockEventStatus(tx, orgId, actorId, eventId);
     if (!status) return { ok: false, code: "not_found" };
+    // Release overdue holds first (ADR 0001), so `held` is the real Hold in the check below.
+    // It locks the event's ticket types in id order, this one included.
+    await tx`SELECT expire_overdue_orders(${eventId})`;
     const [current] = await tx<TicketTypeRow[]>`
       SELECT ${tx(TICKET_TYPE_COLUMNS)} FROM ticket_types
       WHERE id = ${ticketTypeId} AND event_id = ${eventId}
