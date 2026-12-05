@@ -5,8 +5,9 @@
 -- overdue order can hold types the caller isn't claiming. Callers that go on to claim
 -- (order creation) therefore already hold every row they will update, so nothing can
 -- deadlock. Orders are taken with SKIP LOCKED: one being paid or cancelled right now is
--- left to that transaction (paying an overdue order fails anyway, and the next claim or
--- the sweeper expires it).
+-- left to that transaction (paying an overdue order fails anyway, and the next call
+-- expires it). Waiting instead could deadlock with a payment, which locks the order
+-- before its ticket types.
 CREATE OR REPLACE FUNCTION expire_overdue_orders(p_event_id uuid) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE

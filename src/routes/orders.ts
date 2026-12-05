@@ -64,5 +64,6 @@ orderRoutes.post("/events/:eventId/orders", requireAuth, async (c) => {
     const [code, message] = FAILURES[result.code];
     throw new ApiError(code, message);
   }
-  return c.json(result.body, result.status === 201 ? 201 : 200);
+  // Only 201 responses are stored, so a replay is a 201 too.
+  return c.json(result.body, 201);
 });

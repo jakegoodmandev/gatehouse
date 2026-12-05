@@ -152,8 +152,9 @@ export type UpdateTicketTypeResult =
     };
 
 /**
- * Changes only the fields given. The row is locked, and the new quantity is applied only
- * if it still covers `sold + held` (the table's CHECK backs this up).
+ * Changes only the fields given. Overdue holds are released and the row is locked first,
+ * and the new quantity is applied only if it still covers `sold + held` (the table's
+ * CHECK backs this up).
  */
 export async function updateTicketType(
   orgId: string,
@@ -164,6 +165,9 @@ export async function updateTicketType(
   return db().begin(async (tx): Promise<UpdateTicketTypeResult> => {
     const status = await lockEventStatus(tx, orgId, eventId);
     if (!status) return { ok: false, code: "not_found" };
+    // Release overdue holds first (ADR 0001), so `held` is the real Hold in the check below.
+    // It locks the event's ticket types in id order, this one included.
+    await tx`SELECT expire_overdue_orders(${eventId})`;
     const [current] = await tx<TicketTypeRow[]>`
       SELECT ${tx(TICKET_TYPE_COLUMNS)} FROM ticket_types
       WHERE id = ${ticketTypeId} AND event_id = ${eventId}

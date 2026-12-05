@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { registeredUser } from "./test/auth.ts";
-import { createOrder, onSale, orderBody, pair, remainingOf } from "./test/orders.ts";
+import { updateTicketType } from "./test/events.ts";
+import { createOrder, oneLine, onSale, orderBody, pair, remainingOf } from "./test/orders.ts";
 
 // Needs a stack started with a short hold, e.g.
 // `ORDER_HOLD_SECONDS=2 bun run start` and the same variable for the test run.
@@ -28,5 +29,17 @@ describe.runIf(holdSeconds <= 5)("expiry before claims", () => {
     expect(orderBody.parse(retried.body).order.status).toBe("pending");
     // The whole overdue order was released, including the type nobody claimed.
     expect(await remainingOf(eventId, other)).toBe(5);
+  });
+
+  it("doesn't count overdue holds when quantity is lowered", async () => {
+    const { owner, orgId, eventId, ticketTypeId, buyer } = await onSale({ quantity: 10 });
+    expect((await createOrder(eventId, buyer.token, oneLine(ticketTypeId, 8))).status).toBe(201);
+
+    await Bun.sleep((holdSeconds + 1) * 1000);
+
+    const response = await updateTicketType(orgId, eventId, ticketTypeId, owner.token, {
+      quantity: 5,
+    });
+    expect(response.status).toBe(200);
   });
 });
